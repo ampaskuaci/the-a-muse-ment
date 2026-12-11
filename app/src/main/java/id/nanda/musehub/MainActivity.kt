@@ -8,15 +8,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -28,7 +25,6 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -61,9 +57,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var monitor: ScrollView
     private lateinit var monitorList: LinearLayout
     private lateinit var talkView: WebView
-    private lateinit var tabHome: Button
-    private lateinit var tabMonitor: Button
-    private lateinit var tabTalk: Button
+    private lateinit var ui: Ui
+    private lateinit var tabHome: LinearLayout
+    private lateinit var tabMonitor: LinearLayout
+    private lateinit var tabTalk: LinearLayout
 
     private val slotViews = mutableMapOf<Int, WebView>()
     private val states = mutableMapOf<Int, SlotState>()
@@ -102,33 +99,42 @@ class MainActivity : ComponentActivity() {
         Notifier.createChannel(this)
         multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
+        ui = Ui(this)
+        window.statusBarColor = Palette.BG
+        window.navigationBarColor = Palette.BG
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(BG)
+            setBackgroundColor(Palette.BG)
         }
         stage = FrameLayout(this)
         root.addView(stage, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(BAR)
+        val nav = ui.row().apply {
+            background = ui.rounded(Palette.SURFACE, 24, Palette.BORDER)
+            setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
         }
-        tabHome = tabButton("Akun") { showHome() }
-        tabMonitor = tabButton("Monitor") { showMonitor() }
-        tabTalk = tabButton("Muse Talk") { showView(talkView) }
-        for (t in listOf(tabHome, tabMonitor, tabTalk)) bar.addView(t, LinearLayout.LayoutParams(0, dp(52), 1f))
-        root.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        tabHome = navItem("👥", "Akun") { showHome() }
+        tabMonitor = navItem("📊", "Monitor") { showMonitor() }
+        tabTalk = navItem("💬", "Muse Talk") { showView(talkView) }
+        for (t in listOf(tabHome, tabMonitor, tabTalk)) nav.addView(t, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val navWrap = FrameLayout(this).apply {
+            setBackgroundColor(Palette.BG)
+            setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(12))
+            addView(nav)
+        }
+        root.addView(navWrap, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         setContentView(root)
 
         talkView = createTalkView()
         stage.addView(talkView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
-        homeList = column()
-        home = ScrollView(this).apply { setBackgroundColor(BG); addView(homeList) }
+        homeList = ui.column(16, 20)
+        home = ScrollView(this).apply { setBackgroundColor(Palette.BG); addView(homeList) }
         stage.addView(home, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
-        monitorList = column()
-        monitor = ScrollView(this).apply { setBackgroundColor(BG); addView(monitorList) }
+        monitorList = ui.column(16, 20)
+        monitor = ScrollView(this).apply { setBackgroundColor(Palette.BG); addView(monitorList) }
         stage.addView(monitor, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
         showHome()
@@ -206,9 +212,9 @@ class MainActivity : ComponentActivity() {
             v.requestFocus()
             slotIdOf(v)?.let { states[it]?.unread = 0 }
         }
-        tabHome.alpha = if (v === monitor || v === talkView) 0.55f else 1f
-        tabMonitor.alpha = if (v === monitor) 1f else 0.55f
-        tabTalk.alpha = if (v === talkView) 1f else 0.55f
+        setTab(tabHome, v !== monitor && v !== talkView)
+        setTab(tabMonitor, v === monitor)
+        setTab(tabTalk, v === talkView)
     }
 
     private fun showHome() {
@@ -235,119 +241,207 @@ class MainActivity : ComponentActivity() {
         return if (detected.isNotEmpty()) "${slot.name} · $detected" else slot.name
     }
 
+    // ---------- Komponen bersama ----------
+
+    private fun navItem(icon: String, label: String, onClick: () -> Unit) = ui.column(0, 8).apply {
+        gravity = android.view.Gravity.CENTER_HORIZONTAL
+        addView(ui.text(icon, 18f).apply { gravity = android.view.Gravity.CENTER })
+        addView(ui.text(label, 11.5f, Palette.MUTED, bold = true).apply {
+            gravity = android.view.Gravity.CENTER
+            setPadding(0, ui.dp(4), 0, 0)
+        })
+        ui.ripple(this, 18)
+        setOnClickListener { onClick() }
+    }
+
+    private fun setTab(tab: LinearLayout, active: Boolean) {
+        tab.background = if (active) ui.rounded(Palette.BRAND_SOFT, 18) else null
+        tab.getChildAt(0).alpha = if (active) 1f else 0.55f
+        (tab.getChildAt(1) as TextView).setTextColor(if (active) Palette.BRAND_TEXT else Palette.MUTED)
+    }
+
+    private fun header(title: String, subtitle: String) = ui.column(4, 4).apply {
+        addView(ui.text(title, 28f, Palette.TEXT, bold = true))
+        addView(ui.text(subtitle, 13.5f, Palette.MUTED).apply { setPadding(0, ui.dp(6), 0, 0) })
+    }
+
+    private fun isIdle(s: SlotState) =
+        System.currentTimeMillis() - s.lastActivity >= store.idleMinutes * 60_000L
+
+    private fun ago(time: Long): String {
+        val mins = (System.currentTimeMillis() - time) / 60_000
+        return when {
+            mins < 1 -> "baru saja"
+            mins < 60 -> "$mins menit lalu"
+            else -> "${mins / 60} jam ${mins % 60} menit lalu"
+        }
+    }
+
+    /** Kartu akun. detailed = versi Monitor (status VM, aktivitas, tombol Bangunkan). */
+    private fun slotCard(slot: Slot, detailed: Boolean): View {
+        val s = states[slot.id]
+        val detected = store.detectedName(slot.id)
+        val card = ui.card { openSlot(slot.id) }
+        if (!detailed) card.setOnLongClickListener { slotMenu(slot); true }
+
+        val top = ui.row()
+        top.addView(ui.avatar(detected.ifEmpty { slot.name }, slot.id))
+        val col = ui.column(12, 0)
+        col.addView(ui.text(slot.name, 15.5f, Palette.TEXT, bold = true, lines = 1))
+        val sub = when {
+            detected.isNotEmpty() -> detected
+            s == null -> "Ketuk untuk membuka dan login"
+            else -> "Memuat akun…"
+        }
+        col.addView(ui.text(sub, 12.5f, Palette.MUTED, lines = 1).apply { setPadding(0, ui.dp(4), 0, 0) })
+        top.addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        if (detailed && s != null) top.addView(ui.smallButton("Bangunkan") { wakeSlot(slot) })
+        else top.addView(ui.text("›", 24f, Palette.MUTED))
+        card.addView(top)
+
+        val chips = ui.row().apply { setPadding(0, ui.dp(12), 0, 0) }
+        fun chip(v: TextView) {
+            if (chips.childCount > 0) chips.addView(ui.hgap(6))
+            chips.addView(v)
+        }
+        if (s == null) {
+            chip(ui.chip("Belum dibuka", Palette.MUTED, Palette.NEUTRAL_SOFT))
+        } else {
+            if (s.expired) chip(ui.chip("Sesi habis", Palette.DANGER, Palette.DANGER_SOFT))
+            else chip(ui.chip("● Aktif", Palette.OK, Palette.OK_SOFT))
+            if (s.unread > 0) chip(ui.chip("💬 ${s.unread}", Palette.BRAND_TEXT, Palette.BRAND_SOFT))
+            if (s.approvals > 0) chip(ui.chip("✋ ${s.approvals}", Palette.WARN, Palette.WARN_SOFT))
+            if (isIdle(s)) chip(ui.chip("💤 Diam", Palette.WARN, Palette.WARN_SOFT))
+        }
+        card.addView(chips)
+
+        if (detailed && s != null) {
+            val vm = when {
+                s.expired -> "Sesi habis, buka slot untuk login ulang"
+                s.vmState.isNotEmpty() -> "VM ${s.vmState}" + if (s.vmName.isNotEmpty()) " · ${s.vmName}" else ""
+                else -> "Status VM belum terbaca"
+            }
+            card.addView(
+                ui.text("$vm\nAktivitas terakhir ${ago(s.lastActivity)}", 12.5f, Palette.TEXT_2)
+                    .apply { setPadding(0, ui.dp(10), 0, 0) }
+            )
+        }
+        return card
+    }
+
     // ---------- Halaman Akun ----------
 
     private fun renderHome() {
         homeList.removeAllViews()
-        homeList.addView(label("Muse Hub", 24f, true))
-        homeList.addView(label("Semua akun Muse dan Muse Talk dalam satu aplikasi.", 14f, false, MUTED))
+        val slots = store.slots()
+        homeList.addView(header("Muse Hub", "${slots.size} akun tersimpan · ${states.size} sedang aktif"))
         if (!multiProfile) {
             homeList.addView(
-                label(
+                ui.banner(
                     "WebView di HP ini belum mendukung multi-profil, jadi semua slot berbagi login. " +
-                        "Perbarui \"Android System WebView\" di Play Store.", 13f, false, WARN
-                )
+                        "Perbarui \"Android System WebView\" di Play Store.", Palette.WARN, Palette.WARN_SOFT
+                ), ui.lp(14)
             )
         }
-        spacer(homeList, 12)
-        val slots = store.slots()
-        for (slot in slots) {
-            val s = states[slot.id]
-            val badges = buildList {
-                if (s == null) add("belum dibuka")
-                else {
-                    add("aktif")
-                    if (s.unread > 0) add("💬 ${s.unread}")
-                    if (s.approvals > 0) add("✋ ${s.approvals}")
-                    if (s.expired) add("⚠ sesi habis")
-                }
-            }.joinToString("  ·  ")
-            val b = card("${displayName(slot)}\n$badges", dp(64)) { openSlot(slot.id) }
-            b.setOnLongClickListener { slotMenu(slot); true }
-            homeList.addView(b, rowParams(64))
+
+        homeList.addView(ui.section("Akun Muse"))
+        if (slots.isEmpty()) {
+            homeList.addView(ui.card().apply {
+                addView(ui.text("Belum ada akun", 15.5f, Palette.TEXT, bold = true))
+                addView(
+                    ui.text(
+                        "Tambahkan slot pertama lalu login ke Muse di dalamnya. Setiap slot punya login sendiri.",
+                        13f, Palette.MUTED
+                    ).apply { setPadding(0, ui.dp(6), 0, 0) }
+                )
+            })
         }
+        slots.forEachIndexed { i, slot -> homeList.addView(slotCard(slot, false), ui.lp(if (i == 0) 0 else 10)) }
+
         if (slots.size < SlotStore.MAX) {
-            homeList.addView(card("+ Tambah slot") { addSlot() }, rowParams())
+            homeList.addView(ui.primaryButton("＋  Tambah akun") { addSlot() }, ui.lp(16))
+        } else {
+            homeList.addView(ui.text("Sudah mencapai batas 10 slot.", 12.5f, Palette.MUTED).apply {
+                setPadding(ui.dp(4), ui.dp(14), 0, 0)
+            })
         }
-        spacer(homeList, 16)
-        homeList.addView(card("Alamat Muse: ${store.museUrl}") { editMuseUrl() }, rowParams())
-        homeList.addView(label("Tekan lama slot untuk ganti nama, muat ulang, atau hapus.", 12f, false, MUTED))
+
+        homeList.addView(ui.section("Pengaturan"))
+        homeList.addView(ui.settingRow("Alamat Muse", store.museUrl) { editMuseUrl() }, ui.lp())
+        homeList.addView(
+            ui.text("Tekan lama kartu akun untuk ganti nama, muat ulang, atau hapus.", 12f, Palette.MUTED)
+                .apply { setPadding(ui.dp(4), ui.dp(14), 0, ui.dp(8)) }
+        )
     }
 
     // ---------- Halaman Monitor ----------
 
     private fun renderMonitor() {
         monitorList.removeAllViews()
-        monitorList.addView(label("Monitor", 24f, true))
-
         val slots = store.slots()
-        val opened = slots.mapNotNull { sl -> states[sl.id]?.let { sl to it } }
-        val idleLimit = store.idleMinutes * 60_000L
-        val now = System.currentTimeMillis()
-        val idleCount = opened.count { now - it.second.lastActivity >= idleLimit }
-        monitorList.addView(
-            label(
-                "${opened.size}/${slots.size} slot aktif  ·  💬 ${opened.sumOf { it.second.unread }}  ·  " +
-                    "✋ ${opened.sumOf { it.second.approvals }}  ·  💤 $idleCount diam  ·  " +
-                    "⚠ ${opened.count { it.second.expired }} sesi habis",
-                14f, false, MUTED
-            )
-        )
-        spacer(monitorList, 8)
+        val opened = slots.mapNotNull { sl -> states[sl.id] }
+        val clock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+        monitorList.addView(header("Monitor", "Diperbarui pukul $clock"))
 
-        for (slot in slots) {
-            val s = states[slot.id]
-            val detail = if (s == null) {
-                "Belum dibuka"
-            } else {
-                val mins = (now - s.lastActivity) / 60_000
-                val vm = when {
-                    s.expired -> "⚠ sesi habis, login ulang"
-                    s.vmState.isNotEmpty() -> "VM: ${s.vmState}" + if (s.vmName.isNotEmpty()) " (${s.vmName})" else ""
-                    else -> "VM: belum terbaca"
-                }
-                val idle = if (now - s.lastActivity >= idleLimit) "  💤 DIAM" else ""
-                "$vm\n💬 ${s.unread}  ·  ✋ ${s.approvals}  ·  aktivitas terakhir $mins menit lalu$idle"
-            }
-            monitorList.addView(card("${displayName(slot)}\n$detail", dp(88)) { monitorMenu(slot) }, rowParams(88))
+        fun tiles(a: View, b: View) = ui.row().apply {
+            addView(a, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(ui.hgap(10))
+            addView(b, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }
+        monitorList.addView(
+            tiles(
+                ui.statTile("${opened.size}/${slots.size}", "Slot aktif", Palette.OK),
+                ui.statTile("${opened.sumOf { it.unread }}", "Pesan masuk", Palette.BRAND_TEXT)
+            ), ui.lp(18)
+        )
+        monitorList.addView(
+            tiles(
+                ui.statTile("${opened.sumOf { it.approvals }}", "Approval tertunda", Palette.WARN),
+                ui.statTile("${opened.count { isIdle(it) }}", "Agen diam", Palette.WARN)
+            ), ui.lp(10)
+        )
+        val expired = opened.count { it.expired }
+        if (expired > 0) {
+            monitorList.addView(
+                ui.banner("$expired akun sesinya habis. Buka slotnya untuk login ulang.", Palette.DANGER, Palette.DANGER_SOFT),
+                ui.lp(10)
+            )
         }
 
-        spacer(monitorList, 16)
-        monitorList.addView(label("Bangunkan agen", 16f, true))
-        monitorList.addView(
-            label(
-                "Ketuk slot lalu pilih Bangunkan: pesan disalin ke clipboard dan slot dibuka. " +
-                    "Kamu tinggal tempel lalu kirim sendiri.", 12f, false, MUTED
-            )
-        )
-        monitorList.addView(card("Batas diam: ${store.idleMinutes} menit") { editIdle() }, rowParams())
-        monitorList.addView(card("Template pesan: ${store.wakeTemplate.take(40)}…") { editTemplate() }, rowParams())
+        monitorList.addView(ui.section("Agen"))
+        if (slots.isEmpty()) monitorList.addView(ui.text("Belum ada akun.", 13f, Palette.MUTED))
+        slots.forEachIndexed { i, slot -> monitorList.addView(slotCard(slot, true), ui.lp(if (i == 0) 0 else 10)) }
 
-        spacer(monitorList, 16)
-        monitorList.addView(label("Perangkat", 16f, true))
+        monitorList.addView(ui.section("Bangunkan agen"))
+        monitorList.addView(
+            ui.text(
+                "Tombol Bangunkan menyalin pesan ke clipboard lalu membuka slotnya. Kamu tinggal tempel dan kirim.",
+                12.5f, Palette.MUTED
+            ).apply { setPadding(ui.dp(4), 0, 0, ui.dp(10)) }
+        )
+        monitorList.addView(ui.settingRow("Batas diam", "${store.idleMinutes} menit tanpa aktivitas") { editIdle() }, ui.lp())
+        monitorList.addView(ui.settingRow("Template pesan", store.wakeTemplate) { editTemplate() }, ui.lp(10))
+
+        monitorList.addView(ui.section("Perangkat"))
         val mem = ActivityManager.MemoryInfo()
         getSystemService(ActivityManager::class.java).getMemoryInfo(mem)
         val webview = WebViewCompat.getCurrentWebViewPackage(this)?.versionName ?: "?"
-        monitorList.addView(
-            label(
-                "RAM tersedia ${mem.availMem / 1_048_576} MB dari ${mem.totalMem / 1_048_576} MB" +
-                    (if (mem.lowMemory) "  ⚠ RAM menipis" else "") +
-                    "\nWebView $webview  ·  multi-profil ${if (multiProfile) "aktif" else "tidak didukung"}",
-                13f, false, MUTED
+        monitorList.addView(ui.card().apply {
+            addView(
+                ui.text(
+                    "RAM tersedia ${mem.availMem / 1_048_576} MB dari ${mem.totalMem / 1_048_576} MB" +
+                        if (mem.lowMemory) "  ·  menipis" else "",
+                    13.5f, if (mem.lowMemory) Palette.WARN else Palette.TEXT_2
+                )
             )
-        )
-    }
-
-    private fun monitorMenu(slot: Slot) {
-        AlertDialog.Builder(this)
-            .setTitle(displayName(slot))
-            .setItems(arrayOf("Buka slot", "Bangunkan (salin pesan + buka)")) { _, which ->
-                when (which) {
-                    0 -> openSlot(slot.id)
-                    1 -> wakeSlot(slot)
-                }
-            }
-            .show()
+            addView(
+                ui.text(
+                    "WebView $webview  ·  multi-profil ${if (multiProfile) "aktif" else "tidak didukung"}",
+                    12.5f, Palette.MUTED
+                ).apply { setPadding(0, ui.dp(8), 0, 0) }
+            )
+        }, ui.lp())
+        monitorList.addView(ui.gap(8))
     }
 
     private fun wakeSlot(slot: Slot) {
@@ -688,58 +782,9 @@ class MainActivity : ComponentActivity() {
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
-    private fun column() = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(16), dp(20), dp(16), dp(20))
-    }
-
-    private fun label(s: String, size: Float, bold: Boolean, color: Int = FG) = TextView(this).apply {
-        text = s
-        textSize = size
-        setTextColor(color)
-        if (bold) typeface = Typeface.DEFAULT_BOLD
-        setPadding(0, dp(4), 0, dp(4))
-    }
-
-    private fun card(s: String, minHeight: Int = 0, onClick: () -> Unit) = Button(this).apply {
-        text = s
-        isAllCaps = false
-        textSize = 15f
-        gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        setTextColor(FG)
-        setBackgroundColor(CARD)
-        setPadding(dp(16), dp(8), dp(16), dp(8))
-        if (minHeight > 0) minimumHeight = minHeight
-        setOnClickListener { onClick() }
-    }
-
-    private fun tabButton(s: String, onClick: () -> Unit) = Button(this).apply {
-        text = s
-        isAllCaps = false
-        textSize = 15f
-        setTextColor(FG)
-        setBackgroundColor(Color.TRANSPARENT)
-        setOnClickListener { onClick() }
-    }
-
-    private fun rowParams(heightDp: Int = 56) =
-        LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-            topMargin = dp(8)
-            height = if (heightDp == 56) dp(56) else WRAP_CONTENT
-        }
-
-    private fun spacer(parent: LinearLayout, h: Int) =
-        parent.addView(View(this), LinearLayout.LayoutParams(MATCH_PARENT, dp(h)))
-
     companion object {
         const val ASSET_HOST = "appassets.androidplatform.net"
         const val TALK_URL = "https://$ASSET_HOST/assets/musetalk/index.html"
-        val BG = Color.parseColor("#15132B")
-        val BAR = Color.parseColor("#1E1B3D")
-        val CARD = Color.parseColor("#2A2650")
-        val FG = Color.parseColor("#F1EFFF")
-        val MUTED = Color.parseColor("#A9A4CC")
-        val WARN = Color.parseColor("#FFC46B")
         fun profileName(id: Int) = "slot_$id"
     }
 }
