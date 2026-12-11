@@ -2,7 +2,10 @@ package id.nanda.musehub
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -10,6 +13,8 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -40,11 +45,12 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 
 /**
- * Satu Activity berisi:
- *  - Beranda: daftar slot akun Muse (maks. 10), tiap slot WebView dengan profil
- *    terpisah (cookie & storage sendiri). Murni WebView, tanpa API wrapping.
- *  - Muse Talk: web musetalk-bridge (MIT) dari assets, terhubung ke Supabase milikmu.
+ * Tiga tab dalam satu Activity:
+ *  - Akun: slot akun Muse (maks. 10), tiap slot WebView berprofil terpisah.
+ *  - Monitor: status semua slot (VM, pesan masuk, approval, agen diam) + bangunkan agen.
+ *  - Muse Talk: web musetalk-bridge (MIT) terhubung ke Supabase milikmu.
  * Semua WebView ditumpuk di satu FrameLayout dan tetap hidup saat berpindah.
+ * Pengamatan slot bersifat pasif (baca halaman), tanpa permintaan tambahan ke server.
  */
 class MainActivity : ComponentActivity() {
 
@@ -52,12 +58,18 @@ class MainActivity : ComponentActivity() {
     private lateinit var stage: FrameLayout
     private lateinit var home: ScrollView
     private lateinit var homeList: LinearLayout
+    private lateinit var monitor: ScrollView
+    private lateinit var monitorList: LinearLayout
     private lateinit var talkView: WebView
     private lateinit var tabHome: Button
+    private lateinit var tabMonitor: Button
     private lateinit var tabTalk: Button
 
     private val slotViews = mutableMapOf<Int, WebView>()
+    private val states = mutableMapOf<Int, SlotState>()
+    private val handler = Handler(Looper.getMainLooper())
     private var current: View? = null
+    private var resumed = false
     private var multiProfile = false
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var notifCallback: ((Boolean) -> Unit)? = null
@@ -75,6 +87,14 @@ class MainActivity : ComponentActivity() {
             notifCallback?.invoke(granted)
             notifCallback = null
         }
+
+    private val idleChecker = object : Runnable {
+        override fun run() {
+            checkIdle()
+            if (current === monitor) renderMonitor()
+            handler.postDelayed(this, 60_000)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,24 +114,23 @@ class MainActivity : ComponentActivity() {
             setBackgroundColor(BAR)
         }
         tabHome = tabButton("Akun") { showHome() }
+        tabMonitor = tabButton("Monitor") { showMonitor() }
         tabTalk = tabButton("Muse Talk") { showView(talkView) }
-        bar.addView(tabHome, LinearLayout.LayoutParams(0, dp(52), 1f))
-        bar.addView(tabTalk, LinearLayout.LayoutParams(0, dp(52), 1f))
+        for (t in listOf(tabHome, tabMonitor, tabTalk)) bar.addView(t, LinearLayout.LayoutParams(0, dp(52), 1f))
         root.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         setContentView(root)
 
         talkView = createTalkView()
         stage.addView(talkView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
 
-        homeList = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(20), dp(16), dp(20))
-        }
-        home = ScrollView(this).apply {
-            setBackgroundColor(BG)
-            addView(homeList)
-        }
+        homeList = column()
+        home = ScrollView(this).apply { setBackgroundColor(BG); addView(homeList) }
         stage.addView(home, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        monitorList = column()
+        monitor = ScrollView(this).apply { setBackgroundColor(BG); addView(monitorList) }
+        stage.addView(monitor, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
         showHome()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -124,6 +143,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         })
+
+        if (!store.askedNotification) {
+            store.askedNotification = true
+            askNotificationPermission { }
+        }
+        handler.postDelayed(idleChecker, 60_000)
         handleIntent(intent)
     }
 
@@ -133,11 +158,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        if (intent?.getStringExtra(Notifier.EXTRA_OPEN) == "talk") showView(talkView)
+        when (intent?.getStringExtra(Notifier.EXTRA_OPEN)) {
+            "talk" -> showView(talkView)
+            "slot" -> {
+                val id = intent.getIntExtra(Notifier.EXTRA_SLOT, -1)
+                if (store.slots().any { it.id == id }) openSlot(id)
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        (current as? WebView)?.let { v -> slotIdOf(v)?.let { states[it]?.unread = 0 } }
     }
 
     override fun onPause() {
         super.onPause()
+        resumed = false
         CookieManager.getInstance().flush()
         if (multiProfile) {
             slotViews.keys.forEach { id ->
@@ -150,6 +188,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         slotViews.values.forEach { it.destroy() }
         talkView.destroy()
         super.onDestroy()
@@ -163,8 +202,12 @@ class MainActivity : ComponentActivity() {
         stage.requestLayout()
         stage.invalidate()
         current = v
-        if (v is WebView) v.requestFocus()
-        tabHome.alpha = if (v === talkView) 0.55f else 1f
+        if (v is WebView) {
+            v.requestFocus()
+            slotIdOf(v)?.let { states[it]?.unread = 0 }
+        }
+        tabHome.alpha = if (v === monitor || v === talkView) 0.55f else 1f
+        tabMonitor.alpha = if (v === monitor) 1f else 0.55f
         tabTalk.alpha = if (v === talkView) 1f else 0.55f
     }
 
@@ -172,6 +215,27 @@ class MainActivity : ComponentActivity() {
         renderHome()
         showView(home)
     }
+
+    private fun showMonitor() {
+        renderMonitor()
+        showView(monitor)
+    }
+
+    private fun refreshLists() {
+        if (current === home) renderHome()
+        if (current === monitor) renderMonitor()
+    }
+
+    private fun isViewing(id: Int) = resumed && current != null && current === slotViews[id]
+
+    private fun slotIdOf(v: View): Int? = slotViews.entries.firstOrNull { it.value === v }?.key
+
+    private fun displayName(slot: Slot): String {
+        val detected = store.detectedName(slot.id)
+        return if (detected.isNotEmpty()) "${slot.name} · $detected" else slot.name
+    }
+
+    // ---------- Halaman Akun ----------
 
     private fun renderHome() {
         homeList.removeAllViews()
@@ -185,26 +249,151 @@ class MainActivity : ComponentActivity() {
                 )
             )
         }
-        spacer(12)
+        spacer(homeList, 12)
         val slots = store.slots()
         for (slot in slots) {
-            val running = slotViews.containsKey(slot.id)
-            val b = card(slot.name + if (running) "   •  aktif" else "") { openSlot(slot.id) }
+            val s = states[slot.id]
+            val badges = buildList {
+                if (s == null) add("belum dibuka")
+                else {
+                    add("aktif")
+                    if (s.unread > 0) add("💬 ${s.unread}")
+                    if (s.approvals > 0) add("✋ ${s.approvals}")
+                    if (s.expired) add("⚠ sesi habis")
+                }
+            }.joinToString("  ·  ")
+            val b = card("${displayName(slot)}\n$badges", dp(64)) { openSlot(slot.id) }
             b.setOnLongClickListener { slotMenu(slot); true }
-            homeList.addView(b, rowParams())
+            homeList.addView(b, rowParams(64))
         }
         if (slots.size < SlotStore.MAX) {
             homeList.addView(card("+ Tambah slot") { addSlot() }, rowParams())
         }
-        spacer(16)
+        spacer(homeList, 16)
         homeList.addView(card("Alamat Muse: ${store.museUrl}") { editMuseUrl() }, rowParams())
         homeList.addView(label("Tekan lama slot untuk ganti nama, muat ulang, atau hapus.", 12f, false, MUTED))
+    }
+
+    // ---------- Halaman Monitor ----------
+
+    private fun renderMonitor() {
+        monitorList.removeAllViews()
+        monitorList.addView(label("Monitor", 24f, true))
+
+        val slots = store.slots()
+        val opened = slots.mapNotNull { sl -> states[sl.id]?.let { sl to it } }
+        val idleLimit = store.idleMinutes * 60_000L
+        val now = System.currentTimeMillis()
+        val idleCount = opened.count { now - it.second.lastActivity >= idleLimit }
+        monitorList.addView(
+            label(
+                "${opened.size}/${slots.size} slot aktif  ·  💬 ${opened.sumOf { it.second.unread }}  ·  " +
+                    "✋ ${opened.sumOf { it.second.approvals }}  ·  💤 $idleCount diam  ·  " +
+                    "⚠ ${opened.count { it.second.expired }} sesi habis",
+                14f, false, MUTED
+            )
+        )
+        spacer(monitorList, 8)
+
+        for (slot in slots) {
+            val s = states[slot.id]
+            val detail = if (s == null) {
+                "Belum dibuka"
+            } else {
+                val mins = (now - s.lastActivity) / 60_000
+                val vm = when {
+                    s.expired -> "⚠ sesi habis, login ulang"
+                    s.vmState.isNotEmpty() -> "VM: ${s.vmState}" + if (s.vmName.isNotEmpty()) " (${s.vmName})" else ""
+                    else -> "VM: belum terbaca"
+                }
+                val idle = if (now - s.lastActivity >= idleLimit) "  💤 DIAM" else ""
+                "$vm\n💬 ${s.unread}  ·  ✋ ${s.approvals}  ·  aktivitas terakhir $mins menit lalu$idle"
+            }
+            monitorList.addView(card("${displayName(slot)}\n$detail", dp(88)) { monitorMenu(slot) }, rowParams(88))
+        }
+
+        spacer(monitorList, 16)
+        monitorList.addView(label("Bangunkan agen", 16f, true))
+        monitorList.addView(
+            label(
+                "Ketuk slot lalu pilih Bangunkan: pesan disalin ke clipboard dan slot dibuka. " +
+                    "Kamu tinggal tempel lalu kirim sendiri.", 12f, false, MUTED
+            )
+        )
+        monitorList.addView(card("Batas diam: ${store.idleMinutes} menit") { editIdle() }, rowParams())
+        monitorList.addView(card("Template pesan: ${store.wakeTemplate.take(40)}…") { editTemplate() }, rowParams())
+
+        spacer(monitorList, 16)
+        monitorList.addView(label("Perangkat", 16f, true))
+        val mem = ActivityManager.MemoryInfo()
+        getSystemService(ActivityManager::class.java).getMemoryInfo(mem)
+        val webview = WebViewCompat.getCurrentWebViewPackage(this)?.versionName ?: "?"
+        monitorList.addView(
+            label(
+                "RAM tersedia ${mem.availMem / 1_048_576} MB dari ${mem.totalMem / 1_048_576} MB" +
+                    (if (mem.lowMemory) "  ⚠ RAM menipis" else "") +
+                    "\nWebView $webview  ·  multi-profil ${if (multiProfile) "aktif" else "tidak didukung"}",
+                13f, false, MUTED
+            )
+        )
+    }
+
+    private fun monitorMenu(slot: Slot) {
+        AlertDialog.Builder(this)
+            .setTitle(displayName(slot))
+            .setItems(arrayOf("Buka slot", "Bangunkan (salin pesan + buka)")) { _, which ->
+                when (which) {
+                    0 -> openSlot(slot.id)
+                    1 -> wakeSlot(slot)
+                }
+            }
+            .show()
+    }
+
+    private fun wakeSlot(slot: Slot) {
+        val name = store.detectedName(slot.id).ifEmpty { slot.name }
+        val text = store.wakeTemplate.replace("{nama}", name)
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Muse Hub", text))
+        toast("Pesan disalin. Tempel di kolom chat lalu kirim.")
+        openSlot(slot.id)
+    }
+
+    private fun editIdle() {
+        prompt("Batas diam (menit)", store.idleMinutes.toString(), InputType.TYPE_CLASS_NUMBER) { v ->
+            store.idleMinutes = v.toIntOrNull()?.coerceIn(5, 1440) ?: store.idleMinutes
+            states.values.forEach { it.idleNotified = false }
+            renderMonitor()
+        }
+    }
+
+    private fun editTemplate() {
+        prompt("Template pesan ({nama} = nama agen)", store.wakeTemplate, InputType.TYPE_CLASS_TEXT, false) { v ->
+            store.wakeTemplate = v
+            renderMonitor()
+        }
+    }
+
+    private fun checkIdle() {
+        val limit = store.idleMinutes * 60_000L
+        val now = System.currentTimeMillis()
+        for (slot in store.slots()) {
+            val s = states[slot.id] ?: continue
+            if (!s.idleNotified && now - s.lastActivity >= limit) {
+                s.idleNotified = true
+                Notifier.showSlot(
+                    this, slot.id, Notifier.KIND_IDLE,
+                    "${displayName(slot)} diam",
+                    "Tidak ada aktivitas selama ${store.idleMinutes} menit. Ketuk untuk membuka."
+                )
+            }
+        }
     }
 
     // ---------- Slot akun ----------
 
     private fun openSlot(id: Int) {
         val wv = slotViews.getOrPut(id) {
+            states.getOrPut(id) { SlotState() }
             createSlotView(id).also {
                 stage.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             }
@@ -212,7 +401,7 @@ class MainActivity : ComponentActivity() {
         showView(wv)
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     private fun createSlotView(id: Int): WebView {
         val wv = WebView(this)
         // Profil harus dipasang sebelum method WebView lain dipanggil.
@@ -225,6 +414,18 @@ class MainActivity : ComponentActivity() {
         }
         cookies.setAcceptCookie(true)
         cookies.setAcceptThirdPartyCookies(wv, true)
+
+        wv.addJavascriptInterface(SlotBridge(id), "MuseHub")
+        val docStart = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        if (docStart) {
+            val u = Uri.parse(store.museUrl)
+            val rules = setOf("${u.scheme}://${u.host}", "${u.scheme}://*.${u.host}")
+            try {
+                WebViewCompat.addDocumentStartJavaScript(wv, MuseObserver.JS, rules)
+            } catch (_: Exception) {
+            }
+        }
+
         wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val scheme = request.url.scheme ?: return false
@@ -232,10 +433,74 @@ class MainActivity : ComponentActivity() {
                 openExternal(request.url)
                 return true
             }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                if (!docStart) view.evaluateJavascript(MuseObserver.JS, null)
+            }
         }
         wv.webChromeClient = chromeClient()
         wv.loadUrl(store.museUrl)
         return wv
+    }
+
+    /** Laporan dari skrip pengamat di halaman Muse. Dipanggil di thread latar. */
+    inner class SlotBridge(private val id: Int) {
+        @JavascriptInterface
+        fun onIdentity(name: String) = runOnUiThread {
+            val clean = name.take(40)
+            if (clean.isNotEmpty() && clean != store.detectedName(id)) {
+                store.setDetectedName(id, clean)
+                refreshLists()
+            }
+        }
+
+        @JavascriptInterface
+        fun onAssistant(preview: String) = runOnUiThread {
+            val s = states[id] ?: return@runOnUiThread
+            s.lastActivity = System.currentTimeMillis()
+            s.idleNotified = false
+            if (!isViewing(id)) {
+                s.unread++
+                val slot = store.slots().firstOrNull { it.id == id } ?: return@runOnUiThread
+                Notifier.showSlot(
+                    this@MainActivity, id, Notifier.KIND_MESSAGE,
+                    displayName(slot), preview.ifEmpty { "Pesan baru dari Muse" }
+                )
+            }
+            refreshLists()
+        }
+
+        @JavascriptInterface
+        fun onApprovals(count: Int) = runOnUiThread {
+            val s = states[id] ?: return@runOnUiThread
+            val grew = count > s.approvals
+            s.approvals = count.coerceAtLeast(0)
+            if (grew && !isViewing(id)) {
+                val slot = store.slots().firstOrNull { it.id == id } ?: return@runOnUiThread
+                Notifier.showSlot(
+                    this@MainActivity, id, Notifier.KIND_APPROVAL,
+                    "${displayName(slot)} menunggu persetujuan", "$count approval tertunda. Ketuk untuk membuka."
+                )
+            }
+            refreshLists()
+        }
+
+        @JavascriptInterface
+        fun onSession(vmState: String, vmName: String, expired: Boolean) = runOnUiThread {
+            val s = states[id] ?: return@runOnUiThread
+            val newlyExpired = expired && !s.expired
+            s.expired = expired
+            if (vmState.isNotEmpty()) s.vmState = vmState.take(30)
+            if (vmName.isNotEmpty()) s.vmName = vmName.take(40)
+            if (newlyExpired) {
+                val slot = store.slots().firstOrNull { it.id == id } ?: return@runOnUiThread
+                Notifier.showSlot(
+                    this@MainActivity, id, Notifier.KIND_EXPIRED,
+                    "${displayName(slot)}: sesi habis", "Buka slot ini untuk login ulang."
+                )
+            }
+            refreshLists()
+        }
     }
 
     private fun addSlot() {
@@ -245,7 +510,7 @@ class MainActivity : ComponentActivity() {
 
     private fun slotMenu(slot: Slot) {
         AlertDialog.Builder(this)
-            .setTitle(slot.name)
+            .setTitle(displayName(slot))
             .setItems(arrayOf("Ganti nama", "Muat ulang", "Hapus slot")) { _, which ->
                 when (which) {
                     0 -> prompt("Nama slot", slot.name) { store.rename(slot.id, it); renderHome() }
@@ -270,6 +535,7 @@ class MainActivity : ComponentActivity() {
             stage.removeView(it)
             it.destroy()
         }
+        states.remove(id)
         store.remove(id)
         if (multiProfile) {
             stage.postDelayed({
@@ -395,12 +661,13 @@ class MainActivity : ComponentActivity() {
         title: String,
         value: String,
         type: Int = InputType.TYPE_CLASS_TEXT,
+        singleLine: Boolean = true,
         onOk: (String) -> Unit
     ) {
         val input = EditText(this).apply {
             setText(value)
-            setSingleLine()
-            inputType = type
+            inputType = if (singleLine) type else type or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            if (singleLine) setSingleLine() else minLines = 3
         }
         val box = FrameLayout(this).apply {
             setPadding(dp(20), dp(8), dp(20), 0)
@@ -421,6 +688,11 @@ class MainActivity : ComponentActivity() {
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
+    private fun column() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(20), dp(16), dp(20))
+    }
+
     private fun label(s: String, size: Float, bold: Boolean, color: Int = FG) = TextView(this).apply {
         text = s
         textSize = size
@@ -429,14 +701,15 @@ class MainActivity : ComponentActivity() {
         setPadding(0, dp(4), 0, dp(4))
     }
 
-    private fun card(s: String, onClick: () -> Unit) = Button(this).apply {
+    private fun card(s: String, minHeight: Int = 0, onClick: () -> Unit) = Button(this).apply {
         text = s
         isAllCaps = false
-        textSize = 16f
+        textSize = 15f
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
         setTextColor(FG)
         setBackgroundColor(CARD)
-        setPadding(dp(16), 0, dp(16), 0)
+        setPadding(dp(16), dp(8), dp(16), dp(8))
+        if (minHeight > 0) minimumHeight = minHeight
         setOnClickListener { onClick() }
     }
 
@@ -449,9 +722,14 @@ class MainActivity : ComponentActivity() {
         setOnClickListener { onClick() }
     }
 
-    private fun rowParams() = LinearLayout.LayoutParams(MATCH_PARENT, dp(56)).apply { topMargin = dp(8) }
+    private fun rowParams(heightDp: Int = 56) =
+        LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            topMargin = dp(8)
+            height = if (heightDp == 56) dp(56) else WRAP_CONTENT
+        }
 
-    private fun spacer(h: Int) = homeList.addView(View(this), LinearLayout.LayoutParams(MATCH_PARENT, dp(h)))
+    private fun spacer(parent: LinearLayout, h: Int) =
+        parent.addView(View(this), LinearLayout.LayoutParams(MATCH_PARENT, dp(h)))
 
     companion object {
         const val ASSET_HOST = "appassets.androidplatform.net"
