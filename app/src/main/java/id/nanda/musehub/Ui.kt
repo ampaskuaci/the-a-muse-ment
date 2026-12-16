@@ -12,6 +12,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
+import android.widget.Switch
 import android.widget.TextView
 
 /** Warna mengikuti tema gelap-ungu Muse Talk supaya seluruh aplikasi senada. */
@@ -34,6 +35,7 @@ object Palette {
     val DANGER = Color.parseColor("#FCA5A5")
     val DANGER_SOFT = Color.parseColor("#29EF4444")
     val NEUTRAL_SOFT = Color.parseColor("#14FFFFFF")
+    val BADGE = Color.parseColor("#EF4444")
 
     val AVATARS = listOf(
         intArrayOf(Color.parseColor("#8B5CF6"), Color.parseColor("#6D28D9")),
@@ -105,7 +107,8 @@ class Ui(private val ctx: Context) {
         setPadding(dp(9), dp(4), dp(9), dp(4))
     }
 
-    fun avatar(label: String, seed: Int, sizeDp: Int = 44) = text(initials(label), 15f, Color.WHITE, bold = true).apply {
+    fun avatar(label: String, seed: Int, sizeDp: Int = 44, textSp: Float = 15f) =
+        text(initials(label), textSp, Color.WHITE, bold = true).apply {
         gravity = Gravity.CENTER
         background = gradient(Palette.AVATARS[Math.floorMod(seed, Palette.AVATARS.size)], 0, oval = true)
         layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
@@ -150,15 +153,89 @@ class Ui(private val ctx: Context) {
         addView(text("›", 22f, Palette.MUTED))
     }
 
-    fun statTile(value: String, caption: String, accent: Int) = column(14, 12).apply {
-        background = rounded(Palette.SURFACE, 18, Palette.BORDER)
+    /** Baris pengaturan dengan sakelar. */
+    fun toggleRow(title: String, desc: String, checked: Boolean, onChange: (Boolean) -> Unit) = row().apply {
+        background = rounded(Palette.SURFACE, 16, Palette.BORDER)
+        setPadding(dp(16), dp(14), dp(12), dp(14))
+        val col = column()
+        col.addView(text(title, 14f, Palette.TEXT, bold = true))
+        col.addView(text(desc, 12.5f, Palette.MUTED).apply { setPadding(0, dp(4), dp(8), 0) })
+        addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        val sw = Switch(ctx).apply {
+            isChecked = checked
+            thumbTintList = ColorStateList(states, intArrayOf(Palette.BRAND, Palette.TEXT_2))
+            trackTintList = ColorStateList(states, intArrayOf(Color.parseColor("#998B5CF6"), Color.parseColor("#33FFFFFF")))
+            setOnCheckedChangeListener { _, value -> onChange(value) }
+        }
+        addView(sw)
+        ripple(this, 16)
+        setOnClickListener { sw.toggle() }
+    }
+
+    fun statTile(
+        value: String,
+        caption: String,
+        accent: Int,
+        selected: Boolean = false,
+        onClick: (() -> Unit)? = null
+    ) = column(14, 12).apply {
+        background = rounded(
+            if (selected) Palette.SURFACE_2 else Palette.SURFACE, 18,
+            if (selected) Color.parseColor("#998B5CF6") else Palette.BORDER
+        )
         addView(text(value, 24f, accent, bold = true))
         addView(text(caption, 12f, Palette.MUTED).apply { setPadding(0, dp(4), 0, 0) })
+        if (onClick != null) {
+            ripple(this, 18)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    /** Tombol titik tiga di kartu. */
+    fun moreButton(onClick: () -> Unit) = text("⋮", 22f, Palette.TEXT_2, bold = true).apply {
+        gravity = Gravity.CENTER
+        minimumWidth = dp(44)
+        minimumHeight = dp(44)
+        setPadding(dp(10), dp(8), dp(6), dp(8))
+        ripple(this, 99)
+        setOnClickListener { onClick() }
+    }
+
+    /** Satu langkah di panduan awal. */
+    fun stepRow(number: Int, title: String, desc: String, done: Boolean, onClick: () -> Unit) = row().apply {
+        setPadding(0, dp(10), 0, dp(10))
+        addView(
+            text(if (done) "✓" else "$number", 13f, if (done) Palette.BG else Palette.BRAND_TEXT, bold = true).apply {
+                gravity = Gravity.CENTER
+                background = rounded(if (done) Palette.OK else Palette.BRAND_SOFT, 99)
+                layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+            }
+        )
+        val col = column(12, 0)
+        col.addView(text(title, 14f, if (done) Palette.MUTED else Palette.TEXT, bold = true))
+        col.addView(text(desc, 12.5f, Palette.MUTED).apply { setPadding(0, dp(3), 0, 0) })
+        addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        if (!done) {
+            addView(text("›", 22f, Palette.MUTED))
+            ripple(this, 12)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    /** Latar lembar menu dari bawah: sudut atas membulat. */
+    fun sheetBackground() = GradientDrawable().apply {
+        setColor(Palette.SURFACE)
+        val r = dp(24).toFloat()
+        cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+        setStroke(dp(1), Palette.BORDER)
     }
 
     fun gap(h: Int) = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(h)) }
 
     fun hgap(w: Int) = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(dp(w), 1) }
+
+    fun lpWrap(topDp: Int = 0) = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(topDp) }
 
     fun lp(topDp: Int = 0) = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(topDp) }
 
