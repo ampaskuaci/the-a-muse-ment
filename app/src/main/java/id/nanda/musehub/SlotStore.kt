@@ -19,10 +19,13 @@ data class Reminder(val id: Int, val slotId: Int, val hour: Int, val minute: Int
 
 data class LogEntry(val time: Long, val slotId: Int, val text: String)
 
+data class LocalTalkMsg(val id: Long, val sender: String, val text: String, val time: Long, val isUser: Boolean, val slotId: Int = -1)
+
 /** Status hidup satu slot, hanya di memori selama aplikasi berjalan. */
 class SlotState {
     var unread = 0
     var approvals = 0
+    var approvalPreview = ""
     var vmState = ""
     var vmName = ""
     var expired = false
@@ -86,6 +89,34 @@ class SlotStore(context: Context) {
     var onboardingDismissed: Boolean
         get() = prefs.getBoolean("onboarding_dismissed", false)
         set(value) = prefs.edit().putBoolean("onboarding_dismissed", value).apply()
+
+    var themePreset: String
+        get() = prefs.getString("theme_preset", "sage") ?: "sage"
+        set(value) = prefs.edit().putString("theme_preset", value).apply()
+
+    var wallpaperPreset: String
+        get() = prefs.getString("wallpaper_preset", "none") ?: "none"
+        set(value) = prefs.edit().putString("wallpaper_preset", value).apply()
+
+    var avatarPack: String
+        get() = prefs.getString("avatar_pack", "initials") ?: "initials"
+        set(value) = prefs.edit().putString("avatar_pack", value).apply()
+
+    var talkMode: String
+        get() = prefs.getString("talk_mode", "supabase") ?: "supabase"
+        set(value) = prefs.edit().putString("talk_mode", value).apply()
+
+    var talkRelayAuto: Boolean
+        get() = prefs.getBoolean("talk_relay_auto", false)
+        set(value) = prefs.edit().putBoolean("talk_relay_auto", value).apply()
+
+    var confirmApproval: Boolean
+        get() = prefs.getBoolean("confirm_approval", true)
+        set(value) = prefs.edit().putBoolean("confirm_approval", value).apply()
+
+    var broadcastAuto: Boolean
+        get() = prefs.getBoolean("broadcast_auto", false)
+        set(value) = prefs.edit().putBoolean("broadcast_auto", value).apply()
 
     /** Ringkasan untuk widget: aktif/total|pesan|approval|diam. */
     var summary: String
@@ -202,7 +233,102 @@ class SlotStore(context: Context) {
 
     fun addLog(slotId: Int, text: String) {
         setLogs((logs() + LogEntry(System.currentTimeMillis(), slotId, text)).takeLast(MAX_LOGS))
+        incrementTodayCount()
+        incrementSlotCount(slotId)
     }
+
+    private fun incrementSlotCount(slotId: Int) {
+        if (slotId <= 0) return
+        val obj = try {
+            JSONObject(prefs.getString("slot_counts", "{}") ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val key = slotId.toString()
+        obj.put(key, obj.optInt(key, 0) + 1)
+        prefs.edit().putString("slot_counts", obj.toString()).apply()
+    }
+
+    fun slotActivityCounts(): Map<Int, Int> {
+        val obj = try {
+            JSONObject(prefs.getString("slot_counts", "{}") ?: "{}")
+        } catch (_: Exception) {
+            return emptyMap()
+        }
+        val out = mutableMapOf<Int, Int>()
+        obj.keys().forEach { k ->
+            k.toIntOrNull()?.let { id -> out[id] = obj.optInt(k, 0) }
+        }
+        return out
+    }
+
+    private fun dayKey(cal: Calendar): String = String.format(
+        java.util.Locale.US, "%04d-%02d-%02d",
+        cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH)
+    )
+
+    private fun incrementTodayCount() {
+        val obj = try {
+            JSONObject(prefs.getString("daily_counts", "{}") ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val key = dayKey(Calendar.getInstance())
+        obj.put(key, obj.optInt(key, 0) + 1)
+        // Simpan maksimal 14 hari terakhir agar ringan
+        val keys = obj.keys().asSequence().toList().sorted()
+        if (keys.size > 14) keys.take(keys.size - 14).forEach { obj.remove(it) }
+        prefs.edit().putString("daily_counts", obj.toString()).apply()
+    }
+
+    fun last7DaysActivity(): List<Pair<String, Int>> {
+        val obj = try {
+            JSONObject(prefs.getString("daily_counts", "{}") ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val names = arrayOf("Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab")
+        val out = mutableListOf<Pair<String, Int>>()
+        for (offset in 6 downTo 0) {
+            val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -offset) }
+            val label = if (offset == 0) "Hari" else names[cal.get(Calendar.DAY_OF_WEEK) - 1]
+            out += label to obj.optInt(dayKey(cal), 0)
+        }
+        return out
+    }
+
+    // ---------- Muse Talk Relay Lokal ----------
+
+    fun localTalkMessages(): List<LocalTalkMsg> {
+        val arr = JSONArray(prefs.getString("local_talk", "[]"))
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            LocalTalkMsg(
+                id = o.getLong("id"),
+                sender = o.optString("sender", "Kamu"),
+                text = o.optString("text", ""),
+                time = o.optLong("time", 0L),
+                isUser = o.optBoolean("user", true),
+                slotId = o.optInt("slot", -1)
+            )
+        }
+    }
+
+    fun addLocalTalk(sender: String, text: String, isUser: Boolean, slotId: Int = -1) {
+        val list = localTalkMessages() + LocalTalkMsg(System.currentTimeMillis(), sender, text, System.currentTimeMillis(), isUser, slotId)
+        val trimmed = list.takeLast(120)
+        val arr = JSONArray()
+        trimmed.forEach {
+            arr.put(
+                JSONObject()
+                    .put("id", it.id).put("sender", it.sender).put("text", it.text)
+                    .put("time", it.time).put("user", it.isUser).put("slot", it.slotId)
+            )
+        }
+        prefs.edit().putString("local_talk", arr.toString()).apply()
+    }
+
+    fun clearLocalTalk() = prefs.edit().remove("local_talk").apply()
 
     fun setLogs(list: List<LogEntry>) {
         val arr = JSONArray()

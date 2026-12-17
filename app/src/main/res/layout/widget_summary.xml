@@ -5,40 +5,40 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="14dp">
+    android:padding="16dp">
 
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:text="Muse Hub"
-        android:textColor="#C4B5FD"
+        android:textColor="#ACD0A9"
         android:textSize="13sp"
         android:textStyle="bold" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="10dp"
         android:orientation="horizontal">
 
         <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
-            <TextView android:id="@+id/widget_active" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0/0" android:textColor="#6EE7B7" android:textSize="20sp" android:textStyle="bold" />
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Aktif" android:textColor="#8A90A6" android:textSize="11sp" />
+            <TextView android:id="@+id/widget_active" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0/0" android:textColor="#89B789" android:textSize="22sp" android:textStyle="bold" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Aktif" android:textColor="#B4BCB0" android:textSize="11sp" />
         </LinearLayout>
 
         <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
-            <TextView android:id="@+id/widget_messages" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0" android:textColor="#C4B5FD" android:textSize="20sp" android:textStyle="bold" />
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Pesan" android:textColor="#8A90A6" android:textSize="11sp" />
+            <TextView android:id="@+id/widget_messages" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0" android:textColor="#ACD0A9" android:textSize="22sp" android:textStyle="bold" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Pesan" android:textColor="#B4BCB0" android:textSize="11sp" />
         </LinearLayout>
 
         <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
-            <TextView android:id="@+id/widget_approvals" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0" android:textColor="#FCD34D" android:textSize="20sp" android:textStyle="bold" />
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Approval" android:textColor="#8A90A6" android:textSize="11sp" />
+            <TextView android:id="@+id/widget_approvals" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0" android:textColor="#DCE2A2" android:textSize="22sp" android:textStyle="bold" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Approval" android:textColor="#B4BCB0" android:textSize="11sp" />
         </LinearLayout>
 
         <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
-            <TextView android:id="@+id/widget_idle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0" android:textColor="#FCD34D" android:textSize="20sp" android:textStyle="bold" />
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Diam" android:textColor="#8A90A6" android:textSize="11sp" />
+            <TextView android:id="@+id/widget_idle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0" android:textColor="#E8D5A7" android:textSize="22sp" android:textStyle="bold" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Diam" android:textColor="#B4BCB0" android:textSize="11sp" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

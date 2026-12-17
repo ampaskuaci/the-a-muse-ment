@@ -1038,6 +1038,9 @@ sendForm.addEventListener("submit", async (event) => {
     clearReply();
     chatViewport.scrollTop = chatViewport.scrollHeight;
     setStatus("Pesan terkirim.");
+    if (window.AndroidTalk && window.AndroidTalk.onMentionRoute && /@\S+/.test(text)) {
+      window.AndroidTalk.onMentionRoute(config.name || "", text);
+    }
   } catch (error) {
     setStatus("");
     setError(error.message);

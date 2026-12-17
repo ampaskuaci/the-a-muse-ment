@@ -79,6 +79,10 @@ class MainActivity : FragmentActivity() {
     private lateinit var settings: ScrollView
     private lateinit var settingsList: LinearLayout
     private lateinit var talkView: WebView
+    private lateinit var localTalkView: LinearLayout
+    private lateinit var localTalkList: LinearLayout
+    private lateinit var localTalkScroll: ScrollView
+    private lateinit var talkModeBar: LinearLayout
     private lateinit var tabHome: LinearLayout
     private lateinit var tabMonitor: LinearLayout
     private lateinit var tabTalk: LinearLayout
@@ -112,13 +116,24 @@ class MainActivity : FragmentActivity() {
     private var talkUnread = 0
     private var talkConnected = false
     private var monitorFilter: String? = null
+    private var homeQuery = ""
+    private var logQuery = ""
     private var lastSwitcherActive = -1
     private val pendingDeletes = mutableMapOf<Int, Runnable>()
     private val snackHide = Runnable { snackBar.visibility = View.GONE }
 
     private val broadcastQueue = mutableListOf<Int>()
+    private val broadcastSentIds = mutableSetOf<Int>()
     private var broadcastMessage = ""
     private var broadcastTotal = 0
+    private var broadcastUseAuto = false
+
+    private val chainQueue = mutableListOf<Int>()
+    private var chainTask = ""
+    private var chainLastReply = ""
+    private var chainWaitingSlotId = -1
+    private var chainTotal = 0
+    private var chainActive = false
 
     private val fileLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -144,6 +159,11 @@ class MainActivity : FragmentActivity() {
             if (uri != null) readBackup(uri)
         }
 
+    private val wallpaperLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) saveCustomWallpaper(uri)
+        }
+
     private val ticker = object : Runnable {
         override fun run() {
             checkIdle()
@@ -161,6 +181,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = SlotStore(this)
+        Palette.applyTheme(store.themePreset)
         ui = Ui(this)
         Notifier.createChannel(this)
         multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
@@ -171,6 +192,8 @@ class MainActivity : FragmentActivity() {
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         switcherBar = buildSwitcher()
         column.addView(switcherBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        talkModeBar = buildTalkModeBar()
+        column.addView(talkModeBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         stage = FrameLayout(this)
         column.addView(stage, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         broadcastBar = buildBroadcastBar()
@@ -189,6 +212,8 @@ class MainActivity : FragmentActivity() {
 
         talkView = createTalkView()
         stage.addView(talkView, full())
+        localTalkView = buildLocalTalkView()
+        stage.addView(localTalkView, full())
         homeList = ui.column(16, 20)
         home = scroller(homeList)
         stage.addView(home, full())
@@ -313,29 +338,29 @@ class MainActivity : FragmentActivity() {
     private fun full() = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
 
     private fun scroller(list: LinearLayout) = ScrollView(this).apply {
-        setBackgroundColor(Palette.BG)
+        background = ui.wallpaperBackground(store.wallpaperPreset)
         addView(list)
     }
 
     private fun buildNav(): View {
         val nav = ui.row().apply {
-            background = ui.rounded(Palette.SURFACE, 24, Palette.BORDER)
+            background = ui.rounded(Palette.SURFACE_2, 99, Palette.BORDER)
             setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
         }
         tabHome = navItem("👥", "Akun") { showHome() }
         tabMonitor = navItem("📊", "Monitor") { showMonitor() }
-        tabTalk = navItem("💬", "Muse Talk") { showView(talkView) }
+        tabTalk = navItem("💬", "Muse Talk") { showTalk() }
         for (t in listOf(tabHome, tabMonitor, tabTalk)) nav.addView(t, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         return FrameLayout(this).apply {
             setBackgroundColor(Palette.BG)
-            setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(12))
+            setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(14))
             addView(nav)
         }
     }
 
     private fun navItem(icon: String, label: String, onClick: () -> Unit) = ui.column(0, 8).apply {
         gravity = Gravity.CENTER_HORIZONTAL
-        val badge = ui.text("", 10f, Color.WHITE, bold = true).apply {
+        val badge = ui.text("", 10f, Palette.ON_BADGE, bold = true).apply {
             gravity = Gravity.CENTER
             background = ui.rounded(Palette.BADGE, 99)
             setPadding(ui.dp(5), ui.dp(2), ui.dp(5), ui.dp(2))
@@ -348,34 +373,36 @@ class MainActivity : FragmentActivity() {
             addView(badge, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END))
         }
         addView(frame)
-        addView(ui.text(label, 11.5f, Palette.MUTED, bold = true).apply {
+        addView(ui.text(label, 11.5f, Palette.TEXT_2, bold = true).apply {
             gravity = Gravity.CENTER
             setPadding(0, ui.dp(4), 0, 0)
         })
-        ui.ripple(this, 18)
+        ui.ripple(this, 99)
         setOnClickListener { onClick() }
     }
 
     private fun setTab(tab: LinearLayout, active: Boolean) {
-        tab.background = if (active) ui.rounded(Palette.BRAND_SOFT, 18) else null
-        tab.getChildAt(0).alpha = if (active) 1f else 0.55f
-        (tab.getChildAt(1) as TextView).setTextColor(if (active) Palette.BRAND_TEXT else Palette.MUTED)
+        tab.background = if (active) ui.rounded(Palette.BRAND_SOFT, 99) else null
+        tab.getChildAt(0).alpha = if (active) 1f else 0.6f
+        (tab.getChildAt(1) as TextView).setTextColor(if (active) Palette.BRAND_TEXT else Palette.TEXT_2)
     }
 
     private fun buildBroadcastBar(): LinearLayout {
         val bar = ui.row().apply {
-            background = ui.rounded(Palette.SURFACE_2, 16, Color_BRAND_BORDER)
+            background = ui.rounded(Palette.SURFACE_3, 20, Palette.BRAND_BORDER)
             setPadding(ui.dp(14), ui.dp(10), ui.dp(10), ui.dp(10))
             visibility = View.GONE
         }
-        broadcastText = ui.text("", 12.5f, Palette.TEXT_2, lines = 3)
+        broadcastText = ui.text("", 12.5f, Palette.TEXT, lines = 3)
         bar.addView(broadcastText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        broadcastNextButton = ui.smallButton("Berikutnya ›") { broadcastNext() }
+        broadcastNextButton = ui.smallButton("Berikutnya ›") {
+            if (chainActive) confirmNextChainStep() else broadcastNext()
+        }
         bar.addView(broadcastNextButton)
         bar.addView(ui.hgap(6))
         bar.addView(ui.text("✕", 18f, Palette.MUTED).apply {
             setPadding(ui.dp(8), ui.dp(4), ui.dp(4), ui.dp(4))
-            setOnClickListener { endBroadcast() }
+            setOnClickListener { if (chainActive) stopChain() else endBroadcast() }
         })
         return bar
     }
@@ -385,20 +412,20 @@ class MainActivity : FragmentActivity() {
         gravity = Gravity.CENTER
         isClickable = true
         visibility = View.GONE
-        addView(ui.text("🔒", 44f).apply { gravity = Gravity.CENTER })
-        addView(ui.text("Muse Hub terkunci", 20f, Palette.TEXT, bold = true).apply {
+        addView(ui.mascot(88))
+        addView(ui.headline("Muse Hub terkunci", 24f, Palette.TEXT).apply {
             gravity = Gravity.CENTER
-            setPadding(0, ui.dp(16), 0, ui.dp(6))
+            setPadding(0, ui.dp(20), 0, ui.dp(8))
         })
-        addView(ui.text("Gunakan sidik jari atau PIN HP untuk membuka.", 13.5f, Palette.MUTED).apply {
+        addView(ui.text("Gunakan sidik jari atau PIN HP untuk membuka.", 13.5f, Palette.TEXT_2).apply {
             gravity = Gravity.CENTER
         })
         addView(ui.primaryButton("Buka kunci") { authenticate() }, ui.lp(28))
     }
 
     private fun header(title: String, subtitle: String) = ui.column(4, 4).apply {
-        addView(ui.text(title, 28f, Palette.TEXT, bold = true))
-        addView(ui.text(subtitle, 13.5f, Palette.MUTED).apply { setPadding(0, ui.dp(6), 0, 0) })
+        addView(ui.headline(title, 26f, Palette.TEXT))
+        addView(ui.text(subtitle, 12.5f, Palette.TEXT_2).apply { setPadding(0, ui.dp(4), 0, 0) })
     }
 
     // =====================================================================
@@ -424,13 +451,22 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
-        setTab(tabHome, v !== monitor && v !== talkView)
+        setTab(tabHome, v !== monitor && v !== talkView && v !== localTalkView)
         setTab(tabMonitor, v === monitor)
-        setTab(tabTalk, v === talkView)
-        if (v === talkView) talkUnread = 0
+        setTab(tabTalk, v === talkView || v === localTalkView)
+        if (v === talkView || v === localTalkView) talkUnread = 0
         raiseOverlays()
         updateChrome()
         updateSummary()
+    }
+
+    private fun showTalk() {
+        if (store.talkMode == "local") {
+            renderLocalTalk()
+            showView(localTalkView)
+        } else {
+            showView(talkView)
+        }
     }
 
     private fun showHome() {
@@ -503,23 +539,28 @@ class MainActivity : FragmentActivity() {
         val s = states[slot.id]
         val alive = slotViews.containsKey(slot.id)
         val detected = store.detectedName(slot.id)
-        val card = ui.card { openSlot(slot.id) }
+        val border = when {
+            s != null && s.expired -> Palette.ERROR_BORDER
+            slot.priority || slot.pinned -> Palette.BRAND_BORDER
+            else -> Palette.BORDER
+        }
+        val card = ui.card(border) { openSlot(slot.id) }
         card.setOnLongClickListener { slotMenu(slot); true }
 
         val top = ui.row()
-        top.addView(ui.avatar(detected.ifEmpty { slot.name }, if (slot.color >= 0) slot.color else slot.id))
+        top.addView(ui.avatar(detected.ifEmpty { slot.name }, if (slot.color >= 0) slot.color else slot.id, pack = store.avatarPack))
         val col = ui.column(12, 0)
-        col.addView(ui.text((if (slot.pinned) "📌 " else "") + slot.name, 15.5f, Palette.TEXT, bold = true, lines = 1))
+        col.addView(ui.text((if (slot.pinned) "📌 " else "") + slot.name, 16f, Palette.TEXT, bold = true, lines = 1))
         val sub = when {
             detected.isNotEmpty() -> detected
             s == null -> "Ketuk untuk membuka dan login"
             else -> "Memuat akun…"
         }
-        col.addView(ui.text(sub, 12.5f, Palette.MUTED, lines = 1).apply { setPadding(0, ui.dp(4), 0, 0) })
+        col.addView(ui.text(sub, 12.5f, Palette.TEXT_2, lines = 1).apply { setPadding(0, ui.dp(3), 0, 0) })
         top.addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         if (detailed && s != null) {
             top.addView(ui.smallButton("Bangunkan") { wakeSlot(slot) })
-            top.addView(ui.hgap(2))
+            top.addView(ui.hgap(6))
         }
         top.addView(ui.moreButton { slotMenu(slot) })
         card.addView(top)
@@ -530,12 +571,12 @@ class MainActivity : FragmentActivity() {
             chips.addView(v)
         }
         when {
-            s == null -> chip(ui.chip("Belum dibuka", Palette.MUTED, Palette.NEUTRAL_SOFT))
-            s.sleeping || !alive -> chip(ui.chip("😴 Tidur", Palette.MUTED, Palette.NEUTRAL_SOFT))
+            s == null -> chip(ui.chip("Belum dibuka", Palette.TEXT_2, Palette.NEUTRAL_SOFT))
+            s.sleeping || !alive -> chip(ui.chip("😴 Tidur", Palette.TEXT_2, Palette.NEUTRAL_SOFT))
             s.expired -> chip(ui.chip("Sesi habis", Palette.DANGER, Palette.DANGER_SOFT))
             else -> chip(ui.chip("● Aktif", Palette.OK, Palette.OK_SOFT))
         }
-        if (slot.priority) chip(ui.chip("⭐ Prioritas", Palette.BRAND_TEXT, Palette.BRAND_SOFT))
+        if (slot.priority) chip(ui.chip("⭐ Prioritas", Palette.BRAND_TEXT, Palette.BRAND_SOFT, Palette.BRAND_BORDER))
         if (s != null && alive) {
             if (s.unread > 0) chip(ui.chip("💬 ${s.unread}", Palette.BRAND_TEXT, Palette.BRAND_SOFT))
             if (s.approvals > 0) chip(ui.chip("✋ ${s.approvals}", Palette.WARN, Palette.WARN_SOFT))
@@ -548,7 +589,7 @@ class MainActivity : FragmentActivity() {
         })
 
         if (slot.note.isNotEmpty()) {
-            card.addView(ui.text("📝 ${slot.note}", 12.5f, Palette.TEXT_2, lines = 2).apply {
+            card.addView(ui.text("📝 ${slot.note}", 12.5f, Palette.MUTED, lines = 2).apply {
                 setPadding(0, ui.dp(10), 0, 0)
             })
         }
@@ -560,10 +601,24 @@ class MainActivity : FragmentActivity() {
                 s.vmState.isNotEmpty() -> "VM ${s.vmState}" + if (s.vmName.isNotEmpty()) " · ${s.vmName}" else ""
                 else -> "Status VM belum terbaca"
             }
+            card.addView(ui.mono(vm, 11.5f, Palette.TEXT_2, lines = 2).apply { setPadding(0, ui.dp(10), 0, 0) })
             card.addView(
-                ui.text("$vm\nAktivitas terakhir ${ago(s.lastActivity)}", 12.5f, Palette.TEXT_2)
-                    .apply { setPadding(0, ui.dp(10), 0, 0) }
+                ui.text("Aktivitas terakhir ${ago(s.lastActivity)}", 12f, Palette.MUTED)
+                    .apply { setPadding(0, ui.dp(4), 0, 0) }
             )
+            if (alive && s.approvals > 0) {
+                if (s.approvalPreview.isNotEmpty()) {
+                    card.addView(
+                        ui.text("✋ ${s.approvalPreview}", 12f, Palette.WARN, lines = 2)
+                            .apply { setPadding(0, ui.dp(8), 0, 0) }
+                    )
+                }
+                val apprRow = ui.row().apply { setPadding(0, ui.dp(10), 0, 0) }
+                apprRow.addView(ui.pillButton("✓ Setuju", Palette.OK, Palette.OK_SOFT) { respondApproval(slot, true) })
+                apprRow.addView(ui.hgap(8))
+                apprRow.addView(ui.pillButton("✕ Tolak", Palette.DANGER, Palette.DANGER_SOFT) { respondApproval(slot, false) })
+                card.addView(apprRow)
+            }
         }
         return card
     }
@@ -576,12 +631,18 @@ class MainActivity : FragmentActivity() {
         homeList.removeAllViews()
         val slots = store.sortedSlots()
         val sleeping = states.count { (id, s) -> s.sleeping && !slotViews.containsKey(id) }
-        homeList.addView(
-            header(
-                "Muse Hub",
-                "${slots.size} akun · ${slotViews.size} aktif" + if (sleeping > 0) " · $sleeping tidur" else ""
-            )
+        val hero = ui.row().apply { setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4)) }
+        hero.addView(ui.mascot(44))
+        val heroText = ui.column(12, 0)
+        heroText.addView(ui.headline("Muse Hub", 26f, Palette.TEXT))
+        heroText.addView(
+            ui.text(
+                "${slots.size} akun · ${slotViews.size} aktif" + if (sleeping > 0) " · $sleeping tidur" else "",
+                12.5f, Palette.TEXT_2
+            ).apply { setPadding(0, ui.dp(2), 0, 0) }
         )
+        hero.addView(heroText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        homeList.addView(hero)
         if (!multiProfile) {
             homeList.addView(
                 ui.banner(
@@ -595,22 +656,60 @@ class MainActivity : FragmentActivity() {
         actions.addView(ui.smallButton("📣 Kirim ke beberapa") { startBroadcast() })
         actions.addView(ui.hgap(8))
         actions.addView(ui.smallButton("⚙ Pengaturan") { showSettings() })
-        homeList.addView(actions, ui.lpWrap(16))
+        actions.addView(ui.hgap(8))
+        actions.addView(
+            ui.smallButton(if (homeQuery.isEmpty()) "🔍 Cari" else "🔍 \"$homeQuery\" ✕") {
+                if (homeQuery.isNotEmpty()) {
+                    homeQuery = ""
+                    renderHome()
+                } else {
+                    prompt("Cari akun, agen, grup, atau catatan", "", allowEmpty = true) { q ->
+                        homeQuery = q.trim()
+                        renderHome()
+                    }
+                }
+            }
+        )
+        homeList.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(actions)
+        }, ui.lpWrap(14))
         addOnboarding()
 
-        if (slots.isEmpty()) {
+        val filteredSlots = if (homeQuery.isEmpty()) {
+            slots
+        } else {
+            val q = homeQuery.lowercase(Locale.getDefault())
+            slots.filter { slot ->
+                slot.name.lowercase(Locale.getDefault()).contains(q) ||
+                    store.detectedName(slot.id).lowercase(Locale.getDefault()).contains(q) ||
+                    slot.group.lowercase(Locale.getDefault()).contains(q) ||
+                    slot.note.lowercase(Locale.getDefault()).contains(q)
+            }
+        }
+
+        if (filteredSlots.isEmpty()) {
             homeList.addView(ui.section("Akun Muse"))
             homeList.addView(ui.card().apply {
-                addView(ui.text("Belum ada akun", 15.5f, Palette.TEXT, bold = true))
+                gravity = Gravity.CENTER_HORIZONTAL
+                addView(ui.mascot(64))
+                addView(ui.text(if (homeQuery.isEmpty()) "Belum ada akun" else "Tidak ada akun yang cocok", 16f, Palette.TEXT, bold = true).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(0, ui.dp(12), 0, 0)
+                })
                 addView(
                     ui.text(
-                        "Tambahkan slot pertama lalu login ke Muse di dalamnya. Setiap slot punya login sendiri.",
-                        13f, Palette.MUTED
-                    ).apply { setPadding(0, ui.dp(6), 0, 0) }
+                        if (homeQuery.isEmpty()) "Tambahkan slot pertama lalu login ke Muse di dalamnya. Setiap slot punya login sendiri."
+                        else "Coba kata kunci lain atau ketuk tombol pencarian di atas untuk menghapus filter.",
+                        12.5f, Palette.TEXT_2
+                    ).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(0, ui.dp(6), 0, 0)
+                    }
                 )
             })
         } else {
-            val groups = slots.groupBy { it.group.trim() }
+            val groups = filteredSlots.groupBy { it.group.trim() }
             val keys = groups.keys.sortedBy { it.isEmpty() }
             val hasGroups = keys.any { it.isNotEmpty() }
             for (k in keys) {
@@ -659,13 +758,13 @@ class MainActivity : FragmentActivity() {
             }
         monitorList.addView(
             tiles(
-                tile("active", "${active.size}/${slots.size}", "Slot aktif", Palette.OK),
+                tile("active", "${active.size}/${slots.size}", "Slot aktif", Palette.OK_ACCENT),
                 tile("unread", "${active.sumOf { it.unread }}", "Pesan masuk", Palette.BRAND_TEXT)
             ), ui.lp(18)
         )
         monitorList.addView(
             tiles(
-                tile("approval", "${active.sumOf { it.approvals }}", "Approval tertunda", Palette.WARN),
+                tile("approval", "${active.sumOf { it.approvals }}", "Approval tertunda", Palette.WARN_ACCENT),
                 tile("idle", "${active.count { isIdle(it) }}", "Agen diam", Palette.WARN)
             ), ui.lp(10)
         )
@@ -733,6 +832,25 @@ class MainActivity : FragmentActivity() {
         }
         monitorList.addView(ui.smallButton("＋ Tambah pengingat") { addReminder() }, ui.lpWrap(12))
 
+        // Pemakaian & Grafik 7 Hari
+        val week = store.last7DaysActivity()
+        val weekTotal = week.sumOf { it.second }
+        monitorList.addView(ui.section("Pemakaian & aktivitas 7 hari"))
+        monitorList.addView(
+            ui.text("Total $weekTotal aktivitas tercatat dalam 7 hari terakhir (${store.logs().size} log tersimpan).", 12.5f, Palette.TEXT_2)
+                .apply { setPadding(ui.dp(4), 0, 0, ui.dp(10)) }
+        )
+        monitorList.addView(ui.activityChart(week), ui.lp())
+
+        val slotCounts = store.slotActivityCounts()
+        val usageItems = slots.mapNotNull { slot ->
+            val c = slotCounts[slot.id] ?: 0
+            if (c > 0) displayName(slot) to c else null
+        }.sortedByDescending { it.second }
+        if (usageItems.isNotEmpty()) {
+            monitorList.addView(ui.slotUsageCard(usageItems), ui.lp(10))
+        }
+
         // Riwayat
         monitorList.addView(ui.section("Riwayat aktivitas"))
         val logs = store.logs().takeLast(10).reversed()
@@ -748,6 +866,13 @@ class MainActivity : FragmentActivity() {
             })
             val row = ui.row()
             row.addView(ui.smallButton("Lihat semua") { showAllLogs() })
+            row.addView(ui.hgap(8))
+            row.addView(ui.smallButton("🔍 Cari log") {
+                prompt("Cari di riwayat aktivitas", logQuery, allowEmpty = true) { q ->
+                    logQuery = q.trim()
+                    showAllLogs(logQuery)
+                }
+            })
             row.addView(ui.hgap(8))
             row.addView(ui.smallButton("Hapus riwayat") {
                 val old = store.logs()
@@ -795,11 +920,16 @@ class MainActivity : FragmentActivity() {
         monitorList.addView(ui.gap(8))
     }
 
-    private fun showAllLogs() {
-        val text = store.logs().reversed().joinToString("\n\n") { "${stamp(it.time)} · ${slotName(it.slotId)}\n${it.text}" }
+    private fun showAllLogs(query: String = "") {
+        val q = query.trim().lowercase(Locale.getDefault())
+        val items = store.logs().reversed().filter {
+            q.isEmpty() || slotName(it.slotId).lowercase(Locale.getDefault()).contains(q) ||
+                it.text.lowercase(Locale.getDefault()).contains(q)
+        }
+        val text = items.joinToString("\n\n") { "${stamp(it.time)} · ${slotName(it.slotId)}\n${it.text}" }
         AlertDialog.Builder(this)
-            .setTitle("Riwayat aktivitas")
-            .setMessage(text.ifEmpty { "Belum ada aktivitas." })
+            .setTitle(if (q.isEmpty()) "Riwayat aktivitas" else "Riwayat · \"$query\"")
+            .setMessage(text.ifEmpty { if (q.isEmpty()) "Belum ada aktivitas." else "Tidak ada riwayat yang cocok." })
             .setPositiveButton("Tutup", null)
             .show()
     }
@@ -810,7 +940,18 @@ class MainActivity : FragmentActivity() {
 
     private fun renderSettings() {
         settingsList.removeAllViews()
-        settingsList.addView(header("Pengaturan", "Atur cara Muse Hub bekerja"))
+        val top = ui.row().apply { setPadding(0, ui.dp(4), 0, ui.dp(4)) }
+        top.addView(ui.text("←", 18f, Palette.TEXT, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = ui.rounded(Palette.SURFACE, 99, Palette.BORDER)
+            layoutParams = LinearLayout.LayoutParams(ui.dp(38), ui.dp(38))
+            ui.ripple(this, 99)
+            setOnClickListener { showHome() }
+        })
+        top.addView(header("Pengaturan", "Atur cara Muse Hub bekerja").apply {
+            setPadding(ui.dp(12), 0, 0, 0)
+        })
+        settingsList.addView(top)
 
         settingsList.addView(ui.section("Umum"))
         settingsList.addView(ui.settingRow("Alamat Muse", store.museUrl) { editMuseUrl() }, ui.lp())
@@ -855,14 +996,44 @@ class MainActivity : FragmentActivity() {
         }
 
         settingsList.addView(ui.section("Tampilan"))
+        val themeLabel = when (store.themePreset) {
+            "violet" -> "Violet Nocturne"
+            "crimson" -> "Crimson Obsidian"
+            "aurora" -> "Aurora Slate"
+            else -> "Moss Sage (Stitch)"
+        }
+        val wallLabel = when (store.wallpaperPreset) {
+            "mist" -> "Kabut Lembut"
+            "forest" -> "Rimba Gelap"
+            "ember" -> "Bara Hangat"
+            "aurora" -> "Aurora Malam"
+            "custom" -> "Gambar Galeri"
+            else -> "Polos"
+        }
+        val avatarLabel = when (store.avatarPack) {
+            "bot" -> "Ikon Agen (🤖)"
+            "plush" -> "Maskot Alam (🐸)"
+            "geo" -> "Geometris (◆)"
+            else -> "Inisial Huruf"
+        }
+        settingsList.addView(ui.settingRow("Tema aplikasi", themeLabel) { editTheme() }, ui.lp())
+        settingsList.addView(ui.settingRow("Wallpaper latar", wallLabel) { editWallpaper() }, ui.lp(10))
+        settingsList.addView(ui.settingRow("Gaya avatar", avatarLabel) { editAvatarPack() }, ui.lp(10))
         settingsList.addView(
             ui.toggleRow("Mode gelap paksa", "Gelapkan halaman Muse yang tampil terang.", store.forceDark) { on ->
                 store.forceDark = on
                 slotViews.values.forEach { applyDark(it) }
-            }, ui.lp()
+            }, ui.lp(10)
         )
 
-        settingsList.addView(ui.section("Keamanan"))
+        settingsList.addView(ui.section("Keamanan & Izin"))
+        settingsList.addView(
+            ui.toggleRow(
+                "Konfirmasi sebelum Setuju/Tolak",
+                "Tampilkan dialog konfirmasi saat menanggapi kartu approval dari Monitor.",
+                store.confirmApproval
+            ) { on -> store.confirmApproval = on }, ui.lp()
+        )
         settingsList.addView(
             ui.toggleRow(
                 "Kunci aplikasi",
@@ -876,7 +1047,7 @@ class MainActivity : FragmentActivity() {
                     store.lockEnabled = on
                     unlocked = true
                 }
-            }, ui.lp()
+            }, ui.lp(10)
         )
 
         settingsList.addView(ui.section("Cadangan"))
@@ -1133,43 +1304,87 @@ class MainActivity : FragmentActivity() {
                 checked[w] = isChecked
             }
             .setPositiveButton("Mulai") { _, _ ->
-                val ids = slots.filterIndexed { i, _ -> checked[i] }.map { it.id }
+                val ids = slots.filterIndexed { i, _ -> checked[i] }.map { it.id }.distinct()
                 if (ids.isNotEmpty()) {
-                    broadcastQueue.clear()
-                    broadcastQueue.addAll(ids)
-                    broadcastMessage = message
-                    broadcastTotal = ids.size
-                    broadcastNext()
+                    showSheet(
+                        "Cara kirim (${ids.size} akun)",
+                        listOf(
+                            "Pilih mode kirim (anti-dobel aktif)" to listOf(
+                                SheetItem("Manual (salin ke clipboard, tempel sendiri)") {
+                                    startBroadcastBatch(ids, message, auto = false)
+                                },
+                                SheetItem("Otomatis (isi & klik kirim, fallback clipboard)") {
+                                    startBroadcastBatch(ids, message, auto = true)
+                                }
+                            )
+                        )
+                    )
                 }
             }
             .setNegativeButton("Batal", null)
             .show()
     }
 
+    private fun startBroadcastBatch(ids: List<Int>, message: String, auto: Boolean) {
+        broadcastQueue.clear()
+        broadcastSentIds.clear()
+        broadcastQueue.addAll(ids.distinct())
+        broadcastMessage = message
+        broadcastTotal = broadcastQueue.size
+        broadcastUseAuto = auto
+        broadcastNext()
+    }
+
     private fun broadcastNext() {
+        while (broadcastQueue.isNotEmpty() && broadcastSentIds.contains(broadcastQueue[0])) {
+            broadcastQueue.removeAt(0)
+        }
         if (broadcastQueue.isEmpty()) {
             endBroadcast()
-            toast("Semua pesan sudah disiapkan")
+            toast("Semua pesan sudah diproses (anti-dobel)")
             return
         }
         val id = broadcastQueue.removeAt(0)
+        broadcastSentIds.add(id)
         val slot = store.slots().firstOrNull { it.id == id }
         if (slot == null) {
             broadcastNext()
             return
         }
         val name = agentName(slot)
-        copyToClipboard(broadcastMessage.replace("{nama}", name))
-        store.addLog(id, "Pesan massal disiapkan")
+        val finalMsg = broadcastMessage.replace("{nama}", name)
+        copyToClipboard(finalMsg)
         openSlot(id)
-        val done = broadcastTotal - broadcastQueue.size
-        broadcastText.text = "📣 $done/$broadcastTotal · Pesan untuk $name sudah tersalin. Tempel lalu kirim."
+        val done = broadcastSentIds.size
         broadcastNextButton.text = if (broadcastQueue.isEmpty()) "Selesai" else "Berikutnya ›"
         broadcastBar.visibility = View.VISIBLE
+        if (broadcastUseAuto) {
+            broadcastText.text = "📣 $done/$broadcastTotal · Mengirim ke $name…"
+            handler.postDelayed({
+                val wv = slotViews[id]
+                if (wv == null) {
+                    broadcastText.text = "📣 $done/$broadcastTotal · Disalin untuk $name (slot belum siap)."
+                    return@postDelayed
+                }
+                wv.evaluateJavascript("window.__museHubSendMessage && window.__museHubSendMessage(" + JSONObject.quote(finalMsg) + ")") { res ->
+                    if (res == "\"sent\"") {
+                        store.addLog(id, "Broadcast otomatis terkirim")
+                        broadcastText.text = "✓ $done/$broadcastTotal · Terkirim ke $name"
+                    } else {
+                        store.addLog(id, "Broadcast disalin (fallback manual)")
+                        broadcastText.text = "📣 $done/$broadcastTotal · Kolom chat tidak ditemukan, pesan disalin untuk $name."
+                    }
+                }
+            }, 850)
+        } else {
+            store.addLog(id, "Pesan massal disiapkan")
+            broadcastText.text = "📣 $done/$broadcastTotal · Pesan untuk $name sudah tersalin. Tempel lalu kirim."
+        }
     }
 
     private fun endBroadcast() {
         broadcastQueue.clear()
+        broadcastSentIds.clear()
         broadcastBar.visibility = View.GONE
     }
 
@@ -1248,7 +1463,7 @@ class MainActivity : FragmentActivity() {
                 setPadding(ui.dp(5), ui.dp(5), ui.dp(12), ui.dp(5))
                 ui.ripple(this, 99)
                 setOnClickListener { openSlot(slot.id) }
-                addView(ui.avatar(agentName(slot), if (slot.color >= 0) slot.color else slot.id, 26, 11f))
+                addView(ui.avatar(agentName(slot), if (slot.color >= 0) slot.color else slot.id, 26, 11f, pack = store.avatarPack))
                 addView(
                     ui.text(
                         agentName(slot), 12.5f, if (active) Palette.BRAND_TEXT else Palette.TEXT_2,
@@ -1281,12 +1496,12 @@ class MainActivity : FragmentActivity() {
         gravity = Gravity.CENTER
         isClickable = true
         visibility = View.GONE
-        addView(ui.text("📡", 44f).apply { gravity = Gravity.CENTER })
-        addView(ui.text("Tidak bisa terhubung", 20f, Palette.TEXT, bold = true).apply {
+        addView(ui.mascot(72))
+        addView(ui.headline("Tidak bisa terhubung", 22f, Palette.TEXT).apply {
             gravity = Gravity.CENTER
-            setPadding(0, ui.dp(16), 0, ui.dp(8))
+            setPadding(0, ui.dp(18), 0, ui.dp(8))
         })
-        errorMsg = ui.text("", 13.5f, Palette.MUTED).apply { gravity = Gravity.CENTER }
+        errorMsg = ui.text("", 13.5f, Palette.TEXT_2).apply { gravity = Gravity.CENTER }
         addView(errorMsg)
         addView(ui.primaryButton("Coba lagi") { retryCurrent() }, ui.lp(28))
         addView(
@@ -1351,6 +1566,11 @@ class MainActivity : FragmentActivity() {
         } else {
             switcherBar.visibility = View.GONE
         }
+        if (::talkModeBar.isInitialized) {
+            val inTalk = current === talkView || current === localTalkView
+            talkModeBar.visibility = if (inTalk) View.VISIBLE else View.GONE
+            if (inTalk) renderTalkModeBar()
+        }
         updateBadges()
     }
 
@@ -1386,7 +1606,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun buildSnackBar() = ui.row().apply {
-        background = ui.rounded(Palette.SURFACE_2, 16, Palette.BORDER)
+        background = ui.rounded(Palette.SURFACE_3, 16, Palette.BORDER)
         setPadding(ui.dp(16), ui.dp(6), ui.dp(6), ui.dp(6))
         visibility = View.GONE
         snackText = ui.text("", 13.5f, Palette.TEXT, lines = 3)
@@ -1714,7 +1934,25 @@ class MainActivity : FragmentActivity() {
             s.lastActivity = System.currentTimeMillis()
             s.idleNotified = false
             val slot = store.slots().firstOrNull { it.id == id } ?: return@runOnUiThread
-            store.addLog(id, "Pesan baru: " + preview.take(60).ifEmpty { "(tanpa teks)" })
+            val clean = preview.take(140).ifEmpty { "(tanpa teks)" }
+            store.addLog(id, "Pesan baru: " + clean.take(60))
+            if (store.talkRelayAuto) {
+                store.addLocalTalk(agentName(slot), clean, isUser = false, slotId = id)
+                if (current === localTalkView) renderLocalTalk()
+            }
+            if (chainActive && id == chainWaitingSlotId) {
+                chainWaitingSlotId = -1
+                chainLastReply = clean
+                if (!store.talkRelayAuto) {
+                    store.addLocalTalk(agentName(slot), clean, isUser = false, slotId = id)
+                    if (current === localTalkView) renderLocalTalk()
+                }
+                if (chainQueue.isNotEmpty()) {
+                    confirmNextChainStep()
+                } else {
+                    stopChain(completed = true)
+                }
+            }
             if (!isViewing(id)) {
                 s.unread++
                 Notifier.showSlot(
@@ -1739,6 +1977,15 @@ class MainActivity : FragmentActivity() {
                         "${displayName(slot)} menunggu persetujuan", "$count approval tertunda. Ketuk untuk membuka."
                     )
                 }
+            }
+            refreshLists()
+        }
+
+        @JavascriptInterface
+        fun onApprovalDetail(count: Int, preview: String) = runOnUiThread {
+            states[id]?.let {
+                it.approvals = count
+                it.approvalPreview = preview.take(120)
             }
             refreshLists()
         }
@@ -1769,11 +2016,17 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun slotMenu(slot: Slot) {
-        val actions = listOf(
+        val s = states[slot.id]
+        val alive = slotViews.containsKey(slot.id)
+        val actions = mutableListOf(
             SheetItem("Buka slot") { openSlot(slot.id) },
             SheetItem("Bangunkan (salin pesan)") { wakeSlot(slot) },
             SheetItem("Muat ulang") { reloadSlot(slot.id) }
         )
+        if (s != null && alive && s.approvals > 0) {
+            actions += SheetItem("✓ Setujui izin (${s.approvals})") { respondApproval(slot, true) }
+            actions += SheetItem("✕ Tolak izin", danger = true) { respondApproval(slot, false) }
+        }
         val settings = listOf(
             SheetItem("Ganti nama") {
                 prompt("Nama slot", slot.name) { v ->
@@ -1827,7 +2080,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun pickColor(slot: Slot) {
-        val names = listOf("Otomatis", "Ungu", "Toska", "Merah muda", "Oranye", "Biru", "Hijau")
+        val names = listOf("Otomatis", "Sage", "Eucalyptus", "Zaitun", "Lumut", "Terakota", "Pasir")
         showSheet(
             "Warna avatar",
             listOf("Pilih warna" to names.mapIndexed { i, name ->
@@ -1970,6 +2223,11 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+
+        @JavascriptInterface
+        fun onMentionRoute(from: String, text: String) = runOnUiThread {
+            maybeStartChainFromMention(text)
+        }
     }
 
     private fun askNotificationPermission(done: (Boolean) -> Unit) {
@@ -2063,10 +2321,374 @@ class MainActivity : FragmentActivity() {
 
     private fun toast(msg: String) = snack(msg)
 
+    // =====================================================================
+    // Tema, Wallpaper, Avatar Pack, Approval, & Relay Lokal Muse Talk
+    // =====================================================================
+
+    private fun editTheme() {
+        val options = listOf(
+            "sage" to "Moss Sage (Stitch Default)",
+            "violet" to "Violet Nocturne",
+            "crimson" to "Crimson Obsidian",
+            "aurora" to "Aurora Slate"
+        )
+        showSheet("Tema aplikasi", listOf("Pilih palet warna" to options.map { (k, label) ->
+            SheetItem((if (store.themePreset == k) "● " else "") + label) {
+                store.themePreset = k
+                recreate()
+            }
+        }))
+    }
+
+    private fun editWallpaper() {
+        val options = listOf(
+            "none" to "Polos",
+            "mist" to "Kabut Lembut",
+            "forest" to "Rimba Gelap",
+            "ember" to "Bara Hangat",
+            "aurora" to "Aurora Malam"
+        )
+        val items = options.map { (k, label) ->
+            SheetItem((if (store.wallpaperPreset == k) "● " else "") + label) {
+                store.wallpaperPreset = k
+                recreate()
+            }
+        } + SheetItem((if (store.wallpaperPreset == "custom") "● " else "") + "🖼 Pilih gambar dari Galeri…") {
+            wallpaperLauncher.launch(arrayOf("image/*"))
+        }
+        showSheet("Wallpaper latar", listOf("Pilih latar halaman" to items))
+    }
+
+    private fun saveCustomWallpaper(uri: Uri) {
+        try {
+            val outFile = java.io.File(filesDir, "custom_wallpaper.jpg")
+            contentResolver.openInputStream(uri)?.use { input ->
+                outFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            store.wallpaperPreset = "custom"
+            recreate()
+        } catch (_: Exception) {
+            toast("Gagal memuat gambar wallpaper")
+        }
+    }
+
+    private fun editAvatarPack() {
+        val options = listOf(
+            "initials" to "Inisial Huruf",
+            "bot" to "Ikon Agen (🤖 ⚡ 🛰️)",
+            "plush" to "Maskot Alam (🐸 🌿 🦊)",
+            "geo" to "Geometris (◆ ▲ ✦)"
+        )
+        showSheet("Gaya avatar", listOf("Pilih paket avatar" to options.map { (k, label) ->
+            SheetItem((if (store.avatarPack == k) "● " else "") + label) {
+                store.avatarPack = k
+                refreshLists()
+            }
+        }))
+    }
+
+    private fun respondApproval(slot: Slot, approve: Boolean) {
+        val wv = slotViews[slot.id]
+        if (wv == null) {
+            toast("Slot sedang tidur. Membuka slot…")
+            openSlot(slot.id)
+            return
+        }
+        val runAction = {
+            val decision = if (approve) "approve" else "deny"
+            wv.evaluateJavascript("window.__museHubRespondApproval && window.__museHubRespondApproval('$decision')") { res ->
+                when (res) {
+                    "\"ok\"" -> {
+                        states[slot.id]?.let {
+                            it.approvals = (it.approvals - 1).coerceAtLeast(0)
+                            if (it.approvals == 0) it.approvalPreview = ""
+                        }
+                        store.addLog(slot.id, if (approve) "Approval disetujui" else "Approval ditolak")
+                        refreshLists()
+                        snack(if (approve) "Izin disetujui di ${agentName(slot)}" else "Izin ditolak di ${agentName(slot)}")
+                    }
+                    "\"sensitive\"" -> {
+                        openSlot(slot.id)
+                        snack("Permintaan sensitif (sandi/pembayaran) harus ditinjau manual.")
+                    }
+                    else -> {
+                        openSlot(slot.id)
+                        snack("Tombol approval tidak ditemukan di layar, silakan tinjau di slot.")
+                    }
+                }
+            }
+        }
+        if (!store.confirmApproval) {
+            runAction()
+            return
+        }
+        val preview = states[slot.id]?.approvalPreview?.takeIf { it.isNotEmpty() }
+            ?: "Pastikan kamu sudah memeriksa konteks tugas agen di ${displayName(slot)}."
+        AlertDialog.Builder(this)
+            .setTitle(if (approve) "Setujui izin di ${agentName(slot)}?" else "Tolak izin di ${agentName(slot)}?")
+            .setMessage(preview)
+            .setPositiveButton(if (approve) "Setuju" else "Tolak") { _, _ -> runAction() }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun buildTalkModeBar(): LinearLayout = ui.row().apply {
+        setBackgroundColor(Palette.BG)
+        setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(6))
+        visibility = View.GONE
+    }
+
+    private fun renderTalkModeBar() {
+        talkModeBar.removeAllViews()
+        val isLocal = store.talkMode == "local"
+        fun tabPill(label: String, active: Boolean, onClick: () -> Unit) =
+            ui.text(label, 12.5f, if (active) Palette.ON_BRAND_CONTAINER else Palette.TEXT_2, bold = true).apply {
+                gravity = Gravity.CENTER
+                background = ui.rounded(if (active) Palette.BRAND_CONTAINER else Palette.SURFACE, 99, if (active) Palette.BRAND_BORDER else Palette.BORDER)
+                setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8))
+                ui.ripple(this, 99)
+                setOnClickListener { onClick() }
+            }
+        talkModeBar.addView(tabPill("Supabase", !isLocal) {
+            store.talkMode = "supabase"
+            showTalk()
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        talkModeBar.addView(ui.hgap(8))
+        talkModeBar.addView(tabPill("Relay Lokal (Offline)", isLocal) {
+            store.talkMode = "local"
+            showTalk()
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+    }
+
+    private fun buildLocalTalkView(): LinearLayout {
+        val root = ui.column(0, 0).apply {
+            background = ui.wallpaperBackground(store.wallpaperPreset)
+        }
+        localTalkList = ui.column(16, 14)
+        localTalkScroll = ScrollView(this).apply { addView(localTalkList) }
+        root.addView(localTalkScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+
+        val input = EditText(this).apply {
+            hint = "Ketik pesan atau @Agen1 -> @Agen2: tugas…"
+            setHintTextColor(Palette.MUTED)
+            setTextColor(Palette.TEXT)
+            textSize = 14f
+            background = null
+            setPadding(ui.dp(14), ui.dp(10), ui.dp(10), ui.dp(10))
+            maxLines = 3
+        }
+        val composer = ui.row().apply {
+            background = ui.rounded(Palette.SURFACE_2, 99, Palette.BORDER)
+            setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4))
+            addView(input, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(ui.pillButton("Kirim", Palette.ON_BRAND_CONTAINER, Palette.BRAND_CONTAINER) {
+                val txt = input.text.toString().trim()
+                if (txt.isNotEmpty()) {
+                    store.addLocalTalk("Kamu", txt, isUser = true)
+                    input.setText("")
+                    renderLocalTalk()
+                    maybeStartChainFromMention(txt)
+                }
+            })
+        }
+        val dock = ui.column(16, 10).apply {
+            addView(composer)
+        }
+        root.addView(dock, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        return root
+    }
+
+    private fun renderLocalTalk() {
+        localTalkList.removeAllViews()
+        localTalkList.addView(header("Relay Lokal", "Ruang tim offline antar akun di perangkat ini"))
+        val controls = ui.row().apply { setPadding(0, ui.dp(10), 0, ui.dp(12)) }
+        controls.addView(
+            ui.smallButton(if (store.talkRelayAuto) "✓ Auto-teruskan agen: ON" else "Auto-teruskan agen: OFF") {
+                store.talkRelayAuto = !store.talkRelayAuto
+                renderLocalTalk()
+            }
+        )
+        controls.addView(ui.hgap(8))
+        controls.addView(ui.smallButton("Salin ke Broadcast") {
+            val last = store.localTalkMessages().lastOrNull()?.text ?: ""
+            if (last.isEmpty()) toast("Belum ada pesan") else chooseTargets(last)
+        })
+        controls.addView(ui.hgap(8))
+        controls.addView(ui.pillButton("Bersihkan", Palette.ERROR_TEXT, Palette.SURFACE, Palette.ERROR_BORDER) {
+            store.clearLocalTalk()
+            renderLocalTalk()
+        })
+        localTalkList.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(controls)
+        })
+
+        val msgs = store.localTalkMessages()
+        if (msgs.isEmpty()) {
+            localTalkList.addView(ui.card().apply {
+                addView(ui.text("Ruang relay lokal masih kosong", 15f, Palette.TEXT, bold = true))
+                addView(
+                    ui.text(
+                        "Tulis @NamaAgen untuk mengirim tugas ke slot, atau @Agen1 -> @Agen2: tugas untuk Chain Workflow dengan konfirmasi.",
+                        12.5f, Palette.TEXT_2
+                    ).apply { setPadding(0, ui.dp(6), 0, 0) }
+                )
+            }, ui.lp(8))
+        } else {
+            msgs.forEachIndexed { i, m ->
+                val bubble = ui.column(14, 10).apply {
+                    background = ui.rounded(
+                        if (m.isUser) Palette.BRAND_CONTAINER else Palette.SURFACE,
+                        18,
+                        if (m.isUser) Palette.BRAND_BORDER else Palette.BORDER
+                    )
+                    addView(ui.text("${m.sender} · ${stamp(m.time)}", 11f, if (m.isUser) Palette.ON_BRAND_CONTAINER else Palette.BRAND_TEXT, bold = true))
+                    addView(ui.text(m.text, 13.5f, if (m.isUser) Palette.ON_BRAND_CONTAINER else Palette.TEXT).apply {
+                        setPadding(0, ui.dp(4), 0, 0)
+                    })
+                }
+                val wrap = ui.row().apply {
+                    gravity = if (m.isUser) Gravity.END else Gravity.START
+                    addView(bubble, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                }
+                localTalkList.addView(wrap, ui.lp(if (i == 0) 4 else 10))
+            }
+            localTalkScroll.post { localTalkScroll.fullScroll(View.FOCUS_DOWN) }
+        }
+    }
+
+    private fun maybeStartChainFromMention(rawText: String) {
+        val slots = store.sortedSlots()
+        if (slots.isEmpty()) return
+        val mentionRegex = Regex("@([\\p{L}0-9_.-]+)")
+        val matches = mentionRegex.findAll(rawText).toList()
+        if (matches.isEmpty()) return
+
+        val targets = mutableListOf<Slot>()
+        for (m in matches) {
+            val token = m.groupValues[1].trim().lowercase(Locale.getDefault())
+            val found = slots.firstOrNull { slot ->
+                val a = agentName(slot).lowercase(Locale.getDefault())
+                val n = slot.name.lowercase(Locale.getDefault())
+                a == token || n == token || a.startsWith(token) || n.replace(" ", "") == token
+            }
+            if (found != null && targets.none { it.id == found.id }) {
+                targets += found
+            }
+        }
+        if (targets.isEmpty()) return
+
+        val cleanedTask = rawText
+            .replace(Regex("@[\\p{L}0-9_.-]+(\\s*(->|→|>)\\s*@[\\p{L}0-9_.-]+)*\\s*:?\\s*"), "")
+            .trim()
+            .ifEmpty { rawText }
+
+        val title = if (targets.size == 1) {
+            "Kirim tugas ke ${agentName(targets[0])}?"
+        } else {
+            "Mulai Chain Workflow (${targets.size} langkah)?"
+        }
+        val stepsPreview = targets.mapIndexed { i, s -> "${i + 1}. ${displayName(s)}" }.joinToString("\n")
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage("Urutan:\n$stepsPreview\n\nTugas:\n$cleanedTask")
+            .setPositiveButton(if (targets.size == 1) "Kirim" else "Mulai Langkah 1") { _, _ ->
+                chainQueue.clear()
+                chainQueue.addAll(targets.map { it.id })
+                chainTask = cleanedTask
+                chainLastReply = ""
+                chainWaitingSlotId = -1
+                chainTotal = targets.size
+                chainActive = true
+                runNextChainStep()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun confirmNextChainStep() {
+        if (!chainActive || chainQueue.isEmpty()) {
+            stopChain(completed = true)
+            return
+        }
+        val nextId = chainQueue.first()
+        val nextSlot = store.slots().firstOrNull { it.id == nextId }
+        if (nextSlot == null) {
+            chainQueue.removeAt(0)
+            confirmNextChainStep()
+            return
+        }
+        val stepNum = chainTotal - chainQueue.size + 1
+        val replyBox = if (chainLastReply.isNotEmpty()) "Balasan agen sebelumnya:\n\"$chainLastReply\"\n\n" else ""
+        AlertDialog.Builder(this)
+            .setTitle("Langkah $stepNum/$chainTotal · Lanjut ke ${agentName(nextSlot)}?")
+            .setMessage("${replyBox}Kirim tugas lanjutan ke ${displayName(nextSlot)}?")
+            .setPositiveButton("Kirim ke ${agentName(nextSlot)}") { _, _ -> runNextChainStep() }
+            .setNegativeButton("Hentikan") { _, _ -> stopChain(completed = false) }
+            .show()
+    }
+
+    private fun runNextChainStep() {
+        if (!chainActive || chainQueue.isEmpty()) {
+            stopChain(completed = true)
+            return
+        }
+        val id = chainQueue.removeAt(0)
+        val slot = store.slots().firstOrNull { it.id == id }
+        if (slot == null) {
+            runNextChainStep()
+            return
+        }
+        val name = agentName(slot)
+        val stepNum = chainTotal - chainQueue.size
+        val payload = if (chainLastReply.isEmpty()) {
+            chainTask
+        } else {
+            "$chainTask\n\n[Hasil langkah sebelumnya]: $chainLastReply"
+        }
+        chainWaitingSlotId = id
+        copyToClipboard(payload)
+        openSlot(id)
+        broadcastNextButton.text = if (chainQueue.isEmpty()) "Selesai" else "Lanjut ›"
+        broadcastBar.visibility = View.VISIBLE
+        broadcastText.text = "⛓ $stepNum/$chainTotal · Mengirim ke $name…"
+        store.addLocalTalk("Sistem", "▶ Langkah $stepNum/$chainTotal dikirim ke $name", isUser = false, slotId = id)
+        handler.postDelayed({
+            val wv = slotViews[id]
+            if (wv == null) {
+                broadcastText.text = "⛓ $stepNum/$chainTotal · Disalin untuk $name (tempel manual)."
+                return@postDelayed
+            }
+            wv.evaluateJavascript("window.__museHubSendMessage && window.__museHubSendMessage(" + JSONObject.quote(payload) + ")") { res ->
+                if (res == "\"sent\"") {
+                    store.addLog(id, "Chain langkah $stepNum/$chainTotal dikirim")
+                    broadcastText.text = "⛓ $stepNum/$chainTotal · Menunggu balasan $name…"
+                } else {
+                    store.addLog(id, "Chain langkah $stepNum/$chainTotal disalin")
+                    broadcastText.text = "⛓ $stepNum/$chainTotal · Pesan disalin, tempel & kirim ke $name."
+                }
+            }
+        }, 850)
+    }
+
+    private fun stopChain(completed: Boolean = false) {
+        chainActive = false
+        chainQueue.clear()
+        chainWaitingSlotId = -1
+        broadcastBar.visibility = View.GONE
+        if (completed) {
+            store.addLocalTalk("Sistem", "✓ Chain workflow selesai", isUser = false)
+            if (current === localTalkView) renderLocalTalk()
+            snack("✓ Chain workflow selesai")
+        } else {
+            snack("Chain workflow dihentikan")
+        }
+    }
+
     companion object {
         const val ASSET_HOST = "appassets.androidplatform.net"
         const val TALK_URL = "https://$ASSET_HOST/assets/musetalk/index.html"
-        val Color_BRAND_BORDER = android.graphics.Color.parseColor("#668B5CF6")
+        val Color_BRAND_BORDER = Palette.BRAND_BORDER
         fun profileName(id: Int) = "slot_$id"
     }
 }

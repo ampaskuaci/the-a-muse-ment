@@ -53,7 +53,14 @@ object MuseObserver {
       if (panel) {
         var am = (panel.innerText || "").match(/Approvals?\s*\(?(\d+)\)?/i);
         var a = am ? parseInt(am[1], 10) : 0;
-        if (a !== lastAppr) { lastAppr = a; hub() && hub().onApprovals(a); }
+        if (a !== lastAppr) {
+          lastAppr = a;
+          hub() && hub().onApprovals(a);
+          if (a > 0 && hub() && hub().onApprovalDetail) {
+            var txt = (panel.innerText || "").replace(/\s+/g, " ").trim().slice(0, 120);
+            hub().onApprovalDetail(a, txt);
+          }
+        }
       }
 
       var msgs = document.querySelectorAll(MSG);
@@ -83,6 +90,55 @@ object MuseObserver {
   }
   if (document.documentElement) start();
   else document.addEventListener("DOMContentLoaded", start);
+
+  // 3) Helper opsional atas permintaan pengguna: kirim broadcast & tanggapi kartu approval.
+  window.__museHubSendMessage = function (text) {
+    try {
+      var el = document.querySelector('textarea:not([disabled]), [contenteditable="true"][role="textbox"], [contenteditable="true"]');
+      if (!el || el.offsetParent === null) return "no_input";
+      el.focus();
+      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+        var proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value") ||
+                    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
+        if (proto && proto.set) proto.set.call(el, text);
+        else el.value = text;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      } else {
+        el.textContent = text;
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, data: text }));
+      }
+      var btn = document.querySelector('button[type="submit"]:not([disabled]), button[aria-label*="Send" i]:not([disabled]), button[aria-label*="Kirim" i]:not([disabled]), [data-testid*="send" i]:not([disabled])');
+      if (!btn) return "no_send";
+      btn.click();
+      return "sent";
+    } catch (e) {
+      return "error";
+    }
+  };
+
+  window.__museHubRespondApproval = function (decision) {
+    try {
+      var panel = document.querySelector('[data-testid="hatch-status-panel-sliding-surface"]') || document.body;
+      var txt = ((panel && panel.innerText) || "").toLowerCase();
+      if (/(password|kata sandi|payment|pembayaran|credit card|kartu kredit|billing|cvv|pin\b)/i.test(txt)) {
+        return "sensitive";
+      }
+      var re = decision === "approve"
+        ? /^(approve|allow|setuju|setujui|accept|confirm|ya)$/i
+        : /^(deny|reject|tolak|decline|cancel|batal)$/i;
+      var btns = Array.from(document.querySelectorAll('button, [role="button"]'));
+      var target = btns.find(function (b) {
+        if (b.disabled || b.offsetParent === null) return false;
+        var label = (b.innerText || b.getAttribute("aria-label") || "").trim();
+        return re.test(label);
+      });
+      if (!target) return "not_found";
+      target.click();
+      return "ok";
+    } catch (e) {
+      return "error";
+    }
+  };
 })();
 """.trimIndent()
 }
