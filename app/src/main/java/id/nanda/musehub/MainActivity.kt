@@ -11,8 +11,14 @@ import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.ColorDrawable
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +26,8 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.view.Window
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -37,6 +45,7 @@ import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -98,6 +107,10 @@ class MainActivity : FragmentActivity() {
     private lateinit var snackBar: LinearLayout
     private lateinit var snackText: TextView
     private lateinit var snackAction: TextView
+    private var wallpaperHost: FrameLayout? = null
+    private var wallpaperPlayer: MediaPlayer? = null
+    private var wallpaperGif: AnimatedImageDrawable? = null
+    private var wallpaperVideoReady = false
 
     private val slotViews = mutableMapOf<Int, WebView>()
     private val states = mutableMapOf<Int, SlotState>()
@@ -164,6 +177,11 @@ class MainActivity : FragmentActivity() {
             if (uri != null) saveCustomWallpaper(uri)
         }
 
+    private val mediaWallpaperLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) saveCustomMediaWallpaper(uri)
+        }
+
     private val ticker = object : Runnable {
         override fun run() {
             checkIdle()
@@ -212,6 +230,8 @@ class MainActivity : FragmentActivity() {
 
         talkView = createTalkView()
         stage.addView(talkView, full())
+        wallpaperHost = buildAnimatedWallpaper()
+        wallpaperHost?.let { stage.addView(it, 0, full()) }
         localTalkView = buildLocalTalkView()
         stage.addView(localTalkView, full())
         homeList = ui.column(16, 20)
@@ -277,12 +297,14 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         resumed = true
         (current as? WebView)?.let { v -> slotIdOf(v)?.let { states[it]?.unread = 0 } }
+        updateWallpaperPlayback()
         updateSummary()
     }
 
     override fun onPause() {
         super.onPause()
         resumed = false
+        updateWallpaperPlayback()
         CookieManager.getInstance().flush()
         if (multiProfile) {
             slotViews.keys.forEach { id ->
@@ -297,13 +319,23 @@ class MainActivity : FragmentActivity() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            val slots = store.slots().associateBy { it.id }
+            slotViews.keys.toList()
+                .filter { id -> slots[id]?.priority != true && current !== slotViews[id] }
+                .forEach { sleepSlot(it) }
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             sleepOldest()
         }
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        try {
+            wallpaperPlayer?.release()
+        } catch (_: Exception) {
+        }
+        wallpaperPlayer = null
         slotViews.values.forEach { it.destroy() }
         talkView.destroy()
         super.onDestroy()
@@ -337,8 +369,12 @@ class MainActivity : FragmentActivity() {
 
     private fun full() = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
 
+    private fun isAnimatedWallpaper() =
+        store.wallpaperPreset == "custom_video" || store.wallpaperPreset == "custom_gif"
+
     private fun scroller(list: LinearLayout) = ScrollView(this).apply {
-        background = ui.wallpaperBackground(store.wallpaperPreset)
+        if (isAnimatedWallpaper()) setBackgroundColor(Color.TRANSPARENT)
+        else background = ui.wallpaperBackground(store.wallpaperPreset)
         addView(list)
     }
 
@@ -349,7 +385,7 @@ class MainActivity : FragmentActivity() {
         }
         tabHome = navItem("👥", "Akun") { showHome() }
         tabMonitor = navItem("📊", "Monitor") { showMonitor() }
-        tabTalk = navItem("💬", "Muse Talk") { showTalk() }
+        tabTalk = navItem("💬", "Convo") { showTalk() }
         for (t in listOf(tabHome, tabMonitor, tabTalk)) nav.addView(t, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         return FrameLayout(this).apply {
             setBackgroundColor(Palette.BG)
@@ -413,7 +449,7 @@ class MainActivity : FragmentActivity() {
         isClickable = true
         visibility = View.GONE
         addView(ui.mascot(88))
-        addView(ui.headline("Muse Hub terkunci", 24f, Palette.TEXT).apply {
+        addView(ui.headline("a-Muse-ment terkunci", 24f, Palette.TEXT).apply {
             gravity = Gravity.CENTER
             setPadding(0, ui.dp(20), 0, ui.dp(8))
         })
@@ -438,17 +474,35 @@ class MainActivity : FragmentActivity() {
             prev?.clearFocus()
             (prev as? WebView)?.let { p -> slotIdOf(p)?.let { states[it]?.lastOpened = System.currentTimeMillis() } }
         }
+        for (i in 0 until stage.childCount) {
+            val child = stage.getChildAt(i)
+            if (child === progressBar || child === errorOverlay) continue
+            if (child === wallpaperHost) {
+                child.visibility = if (v !is WebView) View.VISIBLE else View.GONE
+                continue
+            }
+            child.visibility = if (child === v) View.VISIBLE else View.GONE
+        }
         v.bringToFront()
         stage.requestLayout()
         stage.invalidate()
         current = v
+        updateWallpaperPlayback()
         if (v is WebView) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                v.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            }
             v.requestFocus()
             slotIdOf(v)?.let { id ->
                 states[id]?.apply {
                     unread = 0
                     lastOpened = System.currentTimeMillis()
                 }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            slotViews.values.forEach { wv ->
+                if (wv !== v) wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
             }
         }
         setTab(tabHome, v !== monitor && v !== talkView && v !== localTalkView)
@@ -634,7 +688,7 @@ class MainActivity : FragmentActivity() {
         val hero = ui.row().apply { setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4)) }
         hero.addView(ui.mascot(44))
         val heroText = ui.column(12, 0)
-        heroText.addView(ui.headline("Muse Hub", 26f, Palette.TEXT))
+        heroText.addView(ui.headline("a-Muse-ment", 26f, Palette.TEXT))
         heroText.addView(
             ui.text(
                 "${slots.size} akun · ${slotViews.size} aktif" + if (sleeping > 0) " · $sleeping tidur" else "",
@@ -948,7 +1002,7 @@ class MainActivity : FragmentActivity() {
             ui.ripple(this, 99)
             setOnClickListener { showHome() }
         })
-        top.addView(header("Pengaturan", "Atur cara Muse Hub bekerja").apply {
+        top.addView(header("Pengaturan", "Atur cara a-Muse-ment bekerja").apply {
             setPadding(ui.dp(12), 0, 0, 0)
         })
         settingsList.addView(top)
@@ -960,7 +1014,7 @@ class MainActivity : FragmentActivity() {
         settingsList.addView(
             ui.toggleRow(
                 "Jaga aplikasi tetap hidup",
-                "Notifikasi kecil permanen supaya Android tidak menutup Muse Hub dan notifikasi tetap jalan.",
+                "Notifikasi kecil permanen supaya Android tidak menutup a-Muse-ment dan notifikasi tetap jalan.",
                 store.keepAlive
             ) { on ->
                 store.keepAlive = on
@@ -1008,6 +1062,8 @@ class MainActivity : FragmentActivity() {
             "ember" -> "Bara Hangat"
             "aurora" -> "Aurora Malam"
             "custom" -> "Gambar Galeri"
+            "custom_gif" -> "GIF Galeri"
+            "custom_video" -> "Video Galeri"
             else -> "Polos"
         }
         val avatarLabel = when (store.avatarPack) {
@@ -1037,7 +1093,7 @@ class MainActivity : FragmentActivity() {
         settingsList.addView(
             ui.toggleRow(
                 "Kunci aplikasi",
-                "Minta sidik jari atau PIN HP saat membuka Muse Hub setelah ditinggal lebih dari 1 menit.",
+                "Minta sidik jari atau PIN HP saat membuka a-Muse-ment setelah ditinggal lebih dari 1 menit.",
                 store.lockEnabled
             ) { on ->
                 if (on && !canLock()) {
@@ -1052,12 +1108,12 @@ class MainActivity : FragmentActivity() {
 
         settingsList.addView(ui.section("Cadangan"))
         settingsList.addView(
-            ui.settingRow("Cadangkan pengaturan", "Slot, catatan, template, pengingat, dan koneksi Muse Talk. Login tidak ikut.") {
+            ui.settingRow("Cadangkan pengaturan", "Slot, catatan, template, pengingat, dan koneksi Convo. Login tidak ikut.") {
                 startExport()
             }, ui.lp()
         )
         settingsList.addView(
-            ui.settingRow("Pulihkan pengaturan", "Muat dari file cadangan Muse Hub") {
+            ui.settingRow("Pulihkan pengaturan", "Muat dari file cadangan a-Muse-ment") {
                 importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
             }, ui.lp(10)
         )
@@ -1133,6 +1189,7 @@ class MainActivity : FragmentActivity() {
         unlocked = false
         lockOverlay.visibility = View.VISIBLE
         lockOverlay.bringToFront()
+        updateWallpaperPlayback()
         authenticate()
     }
 
@@ -1140,6 +1197,7 @@ class MainActivity : FragmentActivity() {
         unlocked = true
         authenticating = false
         lockOverlay.visibility = View.GONE
+        updateWallpaperPlayback()
     }
 
     private fun authenticate() {
@@ -1160,7 +1218,7 @@ class MainActivity : FragmentActivity() {
         })
         prompt.authenticate(
             BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Buka Muse Hub")
+                .setTitle("Buka a-Muse-ment")
                 .setSubtitle("Gunakan sidik jari atau PIN HP")
                 .setAllowedAuthenticators(authenticators)
                 .build()
@@ -1178,13 +1236,13 @@ class MainActivity : FragmentActivity() {
             } catch (_: Exception) {
                 null
             }
-            exportLauncher.launch("muse-hub-cadangan.json")
+            exportLauncher.launch("a-Muse-ment-cadangan.json")
         }
     }
 
     private fun writeBackup(uri: Uri) {
         try {
-            val json = JSONObject().put("app", "muse-hub").put("version", 1).put("prefs", store.exportJson())
+            val json = JSONObject().put("app", "a-Muse-ment").put("version", 1).put("prefs", store.exportJson())
             pendingExportTalk?.let { json.put("talk", it) }
             contentResolver.openOutputStream(uri)?.use { it.write(json.toString(2).toByteArray()) }
             toast("Cadangan tersimpan")
@@ -1197,8 +1255,9 @@ class MainActivity : FragmentActivity() {
         try {
             val text = contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: return
             val json = JSONObject(text)
-            if (json.optString("app") != "muse-hub") {
-                toast("Ini bukan file cadangan Muse Hub")
+            val appTag = json.optString("app")
+            if (appTag != "a-Muse-ment" && appTag != "muse-hub") {
+                toast("Ini bukan file cadangan a-Muse-ment")
                 return
             }
             store.reminders().forEach { Reminders.cancel(this, it.id) }
@@ -1226,7 +1285,7 @@ class MainActivity : FragmentActivity() {
     // =====================================================================
 
     private fun copyToClipboard(text: String) {
-        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Muse Hub", text))
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("a-Muse-ment", text))
     }
 
     private fun pickTemplate(title: String, onPick: (String) -> Unit) {
@@ -1722,7 +1781,7 @@ class MainActivity : FragmentActivity() {
                     if (first != null) openSlot(first.id) else toast("Tambah akun dulu")
                 }
             )
-            addView(ui.stepRow(3, "Hubungkan Muse Talk", "Isi nama lalu sambungkan ke ruang obrolan.", step3) { showView(talkView) })
+            addView(ui.stepRow(3, "Hubungkan Convo", "Isi nama lalu sambungkan ke ruang obrolan.", step3) { showView(talkView) })
             addView(ui.text("Sembunyikan panduan", 12.5f, Palette.MUTED).apply {
                 setPadding(0, ui.dp(10), 0, ui.dp(4))
                 setOnClickListener {
@@ -2194,7 +2253,7 @@ class MainActivity : FragmentActivity() {
             "m.dispatchEvent(new Event('input',{bubbles:true}));m.focus();return true;})(" +
             JSONObject.quote(text) + ")"
         talkView.evaluateJavascript(js) { r ->
-            if (r != "true") toast("Hubungkan Muse Talk dulu, lalu bagikan lagi")
+            if (r != "true") toast("Hubungkan Convo dulu, lalu bagikan lagi")
         }
     }
 
@@ -2353,10 +2412,15 @@ class MainActivity : FragmentActivity() {
                 store.wallpaperPreset = k
                 recreate()
             }
-        } + SheetItem((if (store.wallpaperPreset == "custom") "● " else "") + "🖼 Pilih gambar dari Galeri…") {
-            wallpaperLauncher.launch(arrayOf("image/*"))
-        }
-        showSheet("Wallpaper latar", listOf("Pilih latar halaman" to items))
+        } + listOf(
+            SheetItem((if (store.wallpaperPreset == "custom") "● " else "") + "🖼 Pilih gambar dari Galeri…") {
+                wallpaperLauncher.launch(arrayOf("image/*"))
+            },
+            SheetItem((if (isAnimatedWallpaper()) "● " else "") + "🎬 Pilih Video / GIF dari Galeri…") {
+                mediaWallpaperLauncher.launch(arrayOf("video/*", "image/gif", "image/webp"))
+            }
+        )
+        showSheet("Wallpaper latar", listOf("Pilih latar halaman (video/GIF auto-pause)" to items))
     }
 
     private fun saveCustomWallpaper(uri: Uri) {
@@ -2369,6 +2433,139 @@ class MainActivity : FragmentActivity() {
             recreate()
         } catch (_: Exception) {
             toast("Gagal memuat gambar wallpaper")
+        }
+    }
+
+    private fun saveCustomMediaWallpaper(uri: Uri) {
+        try {
+            val mime = contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
+            val isGif = mime.contains("gif") || mime.contains("webp")
+            val fileName = if (isGif) "custom_wallpaper.gif" else "custom_wallpaper.mp4"
+            val outFile = java.io.File(filesDir, fileName)
+            contentResolver.openInputStream(uri)?.use { input ->
+                outFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            store.wallpaperPreset = if (isGif) "custom_gif" else "custom_video"
+            recreate()
+        } catch (_: Exception) {
+            toast("Gagal memuat video/GIF wallpaper")
+        }
+    }
+
+    private fun buildAnimatedWallpaper(): FrameLayout? {
+        val preset = store.wallpaperPreset
+        if (preset != "custom_video" && preset != "custom_gif") return null
+        val host = FrameLayout(this)
+
+        if (preset == "custom_gif") {
+            val file = java.io.File(filesDir, "custom_wallpaper.gif")
+            if (!file.exists()) return null
+            val iv = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+            if (Build.VERSION.SDK_INT >= 28) {
+                try {
+                    val drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                        val w = info.size.width
+                        val h = info.size.height
+                        val maxSide = maxOf(w, h)
+                        if (maxSide > 720) {
+                            val ratio = 720f / maxSide.toFloat()
+                            decoder.setTargetSize((w * ratio).toInt().coerceAtLeast(1), (h * ratio).toInt().coerceAtLeast(1))
+                        }
+                    }
+                    iv.setImageDrawable(drawable)
+                    if (drawable is AnimatedImageDrawable) {
+                        wallpaperGif = drawable
+                    }
+                } catch (_: Exception) {
+                }
+            } else {
+                try {
+                    val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                    if (bmp != null) iv.setImageBitmap(bmp)
+                } catch (_: Exception) {
+                }
+            }
+            host.addView(iv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        } else {
+            val file = java.io.File(filesDir, "custom_wallpaper.mp4")
+            if (!file.exists()) return null
+            val tv = TextureView(this)
+            tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                    try {
+                        val mp = MediaPlayer().apply {
+                            setDataSource(file.absolutePath)
+                            setSurface(Surface(surface))
+                            isLooping = true
+                            setVolume(0f, 0f)
+                            setOnPreparedListener { player ->
+                                wallpaperVideoReady = true
+                                applyVideoCenterCrop(tv, player.videoWidth, player.videoHeight)
+                                if (shouldAnimateWallpaper()) player.start()
+                            }
+                            prepareAsync()
+                        }
+                        wallpaperPlayer = mp
+                    } catch (_: Exception) {
+                    }
+                }
+
+                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                    wallpaperPlayer?.let { if (wallpaperVideoReady) applyVideoCenterCrop(tv, it.videoWidth, it.videoHeight) }
+                }
+
+                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                    wallpaperVideoReady = false
+                    try {
+                        wallpaperPlayer?.release()
+                    } catch (_: Exception) {
+                    }
+                    wallpaperPlayer = null
+                    return true
+                }
+
+                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+            }
+            host.addView(tv, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+
+        // Lapisan gelap agar teks tetap nyaman dibaca.
+        host.addView(View(this).apply { setBackgroundColor(Color.parseColor("#B8111510")) }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        return host
+    }
+
+    private fun applyVideoCenterCrop(tv: TextureView, videoW: Int, videoH: Int) {
+        if (videoW <= 0 || videoH <= 0 || tv.width <= 0 || tv.height <= 0) return
+        val vw = tv.width.toFloat()
+        val vh = tv.height.toFloat()
+        val scale = maxOf(vw / videoW.toFloat(), vh / videoH.toFloat())
+        val sx = (videoW * scale) / vw
+        val sy = (videoH * scale) / vh
+        val matrix = Matrix().apply {
+            setScale(sx, sy, vw / 2f, vh / 2f)
+        }
+        tv.setTransform(matrix)
+    }
+
+    private fun shouldAnimateWallpaper(): Boolean {
+        val c = current
+        return resumed && lockOverlay.visibility != View.VISIBLE && c != null && c !is WebView
+    }
+
+    private fun updateWallpaperPlayback() {
+        val active = shouldAnimateWallpaper()
+        if (Build.VERSION.SDK_INT >= 28) {
+            wallpaperGif?.let { gif ->
+                if (active && !gif.isRunning) gif.start() else if (!active && gif.isRunning) gif.stop()
+            }
+        }
+        wallpaperPlayer?.let { mp ->
+            if (!wallpaperVideoReady) return@let
+            try {
+                if (active && !mp.isPlaying) mp.start()
+                else if (!active && mp.isPlaying) mp.pause()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -2462,7 +2659,8 @@ class MainActivity : FragmentActivity() {
 
     private fun buildLocalTalkView(): LinearLayout {
         val root = ui.column(0, 0).apply {
-            background = ui.wallpaperBackground(store.wallpaperPreset)
+            if (isAnimatedWallpaper()) setBackgroundColor(Color.TRANSPARENT)
+            else background = ui.wallpaperBackground(store.wallpaperPreset)
         }
         localTalkList = ui.column(16, 14)
         localTalkScroll = ScrollView(this).apply { addView(localTalkList) }

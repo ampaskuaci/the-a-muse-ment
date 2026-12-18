@@ -2,14 +2,17 @@ package id.nanda.musehub
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import java.io.File
 import android.text.TextUtils
@@ -280,12 +283,13 @@ class Ui(private val ctx: Context) {
                     BitmapFactory.decodeFile(file.absolutePath, opts)
                     var sample = 1
                     while (opts.outWidth / sample > 1080 || opts.outHeight / sample > 1920) sample *= 2
-                    val bmpOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    val bmpOpts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
                     val bmp = BitmapFactory.decodeFile(file.absolutePath, bmpOpts)
                     if (bmp != null) {
-                        val img = BitmapDrawable(ctx.resources, bmp).apply { gravity = Gravity.CENTER }
-                        val scrim = ColorDrawable(Color.parseColor("#B8111510"))
-                        return LayerDrawable(arrayOf(img, scrim))
+                        return CenterCropBitmapDrawable(bmp, Color.parseColor("#B8111510"))
                     }
                 } catch (_: Exception) {
                 }
@@ -513,4 +517,41 @@ class Ui(private val ctx: Context) {
             }
         }
     }
+}
+
+private class CenterCropBitmapDrawable(
+    private val bmp: Bitmap,
+    private val scrimColor: Int
+) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val scrimPaint = Paint().apply { color = scrimColor }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        if (b.isEmpty || bmp.width <= 0 || bmp.height <= 0) return
+        val bw = bmp.width.toFloat()
+        val bh = bmp.height.toFloat()
+        val vw = b.width().toFloat()
+        val vh = b.height().toFloat()
+        val scale = maxOf(vw / bw, vh / bh)
+        val dx = b.left + (vw - bw * scale) / 2f
+        val dy = b.top + (vh - bh * scale) / 2f
+        val dst = RectF(dx, dy, dx + bw * scale, dy + bh * scale)
+        canvas.save()
+        canvas.clipRect(b)
+        canvas.drawBitmap(bmp, null, dst, paint)
+        canvas.drawRect(b, scrimPaint)
+        canvas.restore()
+    }
+
+    override fun setAlpha(alpha: Int) {
+        paint.alpha = alpha
+    }
+
+    override fun setColorFilter(cf: ColorFilter?) {
+        paint.colorFilter = cf
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.OPAQUE
 }

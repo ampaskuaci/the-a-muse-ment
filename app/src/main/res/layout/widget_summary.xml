@@ -10,7 +10,7 @@
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Muse Hub"
+        android:text="a-Muse-ment"
         android:textColor="#ACD0A9"
         android:textSize="13sp"
         android:textStyle="bold" />

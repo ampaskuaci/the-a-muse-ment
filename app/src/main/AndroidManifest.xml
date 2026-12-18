@@ -9,7 +9,7 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <application
-        android:label="Muse Hub"
+        android:label="a-Muse-ment"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/Theme.AppCompat.NoActionBar"
@@ -24,8 +24,8 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Bagikan teks dari aplikasi lain (atau dari slot Muse) ke Muse Talk -->
-            <intent-filter android:label="Kirim ke Muse Talk">
+            <!-- Bagikan teks dari aplikasi lain (atau dari slot Muse) ke Convo -->
+            <intent-filter android:label="Kirim ke Convo">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
@@ -52,7 +52,7 @@
         <receiver
             android:name=".SummaryWidget"
             android:exported="true"
-            android:label="Ringkasan Muse Hub">
+            android:label="Ringkasan a-Muse-ment">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

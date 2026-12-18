@@ -27,7 +27,7 @@ object Notifier {
 
     fun createChannel(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CH_TALK, "Muse Talk", NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CH_TALK, "Convo", NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CH_SLOT, "Aktivitas akun Muse", NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CH_REMIND, "Pengingat", NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CH_KEEP, "Layanan latar", NotificationManager.IMPORTANCE_MIN))
@@ -68,8 +68,8 @@ object Notifier {
         )
         return NotificationCompat.Builder(ctx, CH_KEEP)
             .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
-            .setContentTitle("Muse Hub aktif")
-            .setContentText("Menjaga slot dan Muse Talk tetap berjalan")
+            .setContentTitle("a-Muse-ment aktif")
+            .setContentText("Menjaga slot dan Convo tetap berjalan")
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setContentIntent(pending)

@@ -49,7 +49,7 @@ let busy = false;
 let currentDoc = null;
 let currentMembers = [];
 let currentMessages = [];
-let currentRoomName = "Muse Talk";
+let currentRoomName = "Convo";
 let replyToMessage = null;
 let openEmojiMessageKey = null;
 let knownMessageKeys = null;
@@ -262,7 +262,7 @@ function normalizeDoc(doc) {
   if (!normalized.monitor || typeof normalized.monitor !== "object") normalized.monitor = {};
   normalized.roomName = typeof normalized.roomName === "string" && normalized.roomName.trim()
     ? normalized.roomName.trim().slice(0, 60)
-    : "Muse Talk";
+    : "Convo";
   return normalized;
 }
 
